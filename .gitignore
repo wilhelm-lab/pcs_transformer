@@ -1,0 +1,15 @@
+# Ignore everything:
+*
+
+# Do not ignore these files:
+!.gitignore
+!*.ipynb
+!*.md
+!*.py
+!*.yml
+!*.sh
+!*.rb   # ruby
+!*.toml
+
+# ...even if they are in subdirectories
+!*/
