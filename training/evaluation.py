@@ -1,0 +1,45 @@
+"""methods to initialize & apply Pytorch loss functions & room for definition of custom losses
+
+Author: Ayla Schröder
+"""
+
+import torch
+import torch.nn as nn
+import numpy as np
+
+
+def apply_eval_metrices(
+    predicted_label, 
+    actual_label, 
+    eval_metrices_per_batch, 
+    metric_list,
+    reduction="mean",
+):
+    # TODO: new changes (metric_list & eval_metrics_per_batch) needs testing!!
+
+    # add each eval metric output to successively collected values stored in eval_metrices_per_batch
+    # https://pytorch.org/docs/stable/nn.functional.html
+
+    euclid_dist = nn.functional.pairwise_distance(predicted_label, actual_label, p=2)
+    if "euclid_dist" in metric_list:
+        eval_metrices_per_batch["val_euclid_dist"] += euclid_dist.item()
+    if "euclid_sim" in metric_list:
+        eval_metrices_per_batch["val_euclid_sim"] += (1 - euclid_dist.item() / np.sqrt(2))
+
+    if "cosine_sim" in metric_list:
+        # Output of model (csd_prediction) has shape (batch_size, nr_of_charge_states) --> dim=1
+        # cause last step of model is calculating mean across seq.
+        # cosine similarity of 1 == the same, 0 == orthogonal, -1 == inverse direction
+        eval_metrices_per_batch["val_cosine_sim"] += nn.functional.cosine_similarity(predicted_label, actual_label, dim=1).item()   # (used by Gorshkov et al. as loss & metric)
+
+    if "cross_entropy" in metric_list:
+        eval_metrices_per_batch["val_cross_entropy"] += nn.functional.cross_entropy(predicted_label, actual_label, reduction=reduction).item()
+
+    if "mae" in metric_list:
+        eval_metrices_per_batch["val_mae"] += nn.functional.l1_loss(predicted_label, actual_label, reduction=reduction).item()
+
+    if "mse" in metric_list:
+        eval_metrices_per_batch["val_mse"] += nn.functional.mse_loss(predicted_label, actual_label, reduction=reduction).item()  #- (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
+
+
+    return eval_metrices_per_batch
