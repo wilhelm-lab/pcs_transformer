@@ -1,0 +1,27 @@
+[project]
+name = "pcs_transformer"
+description = "Precursor charge state prediction using a Transformer Encoder architecture in PyTorch"
+version = "0.1.0"
+dynamic = ["readme"]
+
+authors = [
+        {name = "Ayla Schröder", email = "evaaylaschroeder@gmail.com" },
+]
+
+classifiers=[
+        'Development Status :: 4 - Beta',
+        # Indicate who your project is intended for
+        'Intended Audience :: Computational Biologists, Developer',
+        'Topic :: Computational Mass Spectrometry',
+        # The license as you wish (should match "license" above)
+        # 'License :: OSI Approved :: BSD License',
+        'Programming Language :: Python :: 3',
+        'Programming Language :: Python :: 3.10',
+        'Programming Language :: Python :: 3.11',
+        'Programming Language :: Python :: 3.12',
+        ]
+
+
+[tool.setuptools.dynamic]
+readme = {file = ["README.md"]}
+
