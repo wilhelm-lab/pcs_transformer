@@ -7,7 +7,7 @@ Author: Ayla Schröder
 
 import torch
 import torch.nn as nn
-from .. import PositionalEncoding
+from ..layers.positional_encoding import PositionalEncoding
 
 
 class PrecursorCharge_TransformerEncoder(nn.Module):

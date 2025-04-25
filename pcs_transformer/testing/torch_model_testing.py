@@ -6,7 +6,8 @@ Author: Ayla Schröder
 import torch
 import pandas as pd
 
-from .. import metadata_vector_collector, calc_loss
+from ..training.losses import calc_loss
+from ..training.torch_model_training import metadata_vector_collector
 
 
 def test_model_n_report(
