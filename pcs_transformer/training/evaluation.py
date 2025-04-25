@@ -3,7 +3,6 @@
 Author: Ayla Schröder
 """
 
-import torch
 import torch.nn as nn
 import numpy as np
 
@@ -41,5 +40,6 @@ def apply_eval_metrices(
     if "mse" in metric_list:
         eval_metrices_per_batch["val_mse"] += nn.functional.mse_loss(predicted_label, actual_label, reduction=reduction).item()  #- (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
 
-
+    # TODO add more evaluation metrices
+    
     return eval_metrices_per_batch

@@ -5,7 +5,6 @@ Author: Ayla Schröder
 
 import torch
 import torch.nn as nn
-import numpy as np
 
 
 def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
@@ -73,4 +72,4 @@ def calc_loss(prediction, label, criterion):
     return loss
 
 
-# TODO add custom losses
+# TODO add custom loss functions & their usage to above methods

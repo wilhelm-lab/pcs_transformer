@@ -4,11 +4,7 @@ Author: Ayla Schröder
 """
 
 import torch
-import numpy as np
 import pandas as pd
-import matplotlib.pyplot as plt
-from matplotlib.ticker import MaxNLocator
-import seaborn as sns
 
 from .. import metadata_vector_collector, calc_loss
 

@@ -7,7 +7,6 @@ import torch
 from torchinfo import summary
 from torchview import draw_graph
 from typing import Tuple
-import pandas as pd
 
 
 class EarlyStopper:
@@ -39,6 +38,7 @@ class EarlyStopper:
 def metadata_vector_collector(
         batch: torch.Tensor, feature_name_list: list, device: torch.device
     ) -> Tuple[list, list]:
+    # collects metadata vectors and determines the size of their second dimensions
     
     if feature_name_list is None:
         return None, None
@@ -77,7 +77,8 @@ def model_summary_n_graph(model, tmp_input_data, OUTDIR):
     )
 
     # plot the model architecture
-    # more settings possible, e.g. direction how graph is plotted (graph_dir param), check out https://github.com/mert-kurttutan/torchview?tab=readme-ov-file#documentation
+    # more settings possible, e.g. direction how graph is plotted (graph_dir param), 
+    # check out https://github.com/mert-kurttutan/torchview?tab=readme-ov-file#documentation
     model_graph_c = draw_graph(
         model, 
         input_data=tmp_input_data, 
