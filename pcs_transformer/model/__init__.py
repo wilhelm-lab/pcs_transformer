@@ -1,3 +1,3 @@
-from .pcs_transformer_encoder import PrecursorCharge_TransformerEncoder
+from .pcs_transformer_encoder import PrecursorChargeStateTransformerEncoder
 
-__all__ = ["PrecursorCharge_TransformerEncoder"]
+__all__ = ["PrecursorChargeStateTransformerEncoder"]

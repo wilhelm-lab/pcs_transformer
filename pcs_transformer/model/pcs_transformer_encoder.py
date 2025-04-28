@@ -10,7 +10,7 @@ import torch.nn as nn
 from ..layers.positional_encoding import PositionalEncoding
 
 
-class PrecursorCharge_TransformerEncoder(nn.Module):
+class PrecursorChargeStateTransformerEncoder(nn.Module):
     """_summary_
 
     Args:
@@ -35,7 +35,7 @@ class PrecursorCharge_TransformerEncoder(nn.Module):
         metadata_sec_dim_shapes=None,
     ):
 
-        super(PrecursorCharge_TransformerEncoder, self).__init__()
+        super(PrecursorChargeStateTransformerEncoder, self).__init__()
 
         # tie the count of embeddings to the size of the vocabulary (count of amino acids)
         self.embedding_output_dim = embedding_output_dim
