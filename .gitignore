@@ -1,5 +1,7 @@
 # Ignore everything:
 *
+# particularly build dirs
+build/*
 
 # Do not ignore these files:
 !.gitignore
@@ -7,6 +9,7 @@
 !*.md
 !*.py
 !*.yml
+!*.yaml
 !*.sh
 !*.rb   # ruby
 !*.toml

@@ -5,7 +5,7 @@ version = "0.1.0"
 dynamic = ["readme"]
 
 authors = [
-        {name = "Ayla Schröder", email = "evaaylaschroeder@gmail.com" },
+        {name = "Ayla Schröder", email = "ayla.schroeder@tum.de" },
 ]
 
 classifiers=[
