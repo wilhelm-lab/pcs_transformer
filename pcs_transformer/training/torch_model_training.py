@@ -3,10 +3,11 @@
 Author: Ayla Schröder
 """
 
+from typing import Tuple
+
 import torch
 from torchinfo import summary
 from torchview import draw_graph
-from typing import Tuple
 
 
 class EarlyStopper:
@@ -17,7 +18,7 @@ class EarlyStopper:
         self.min_delta = min_delta
 
         self.epochs_wo_improvement = 0
-        self.min_validation_loss = float('inf')
+        self.min_validation_loss = float("inf")
         self.best_model_state = None
 
     def early_stop(self, validation_loss, model):
@@ -31,18 +32,18 @@ class EarlyStopper:
             self.epochs_wo_improvement += 1
             if self.epochs_wo_improvement >= self.patience:
                 return True
-            
+
         return False
 
 
 def metadata_vector_collector(
-        batch: torch.Tensor, feature_name_list: list, device: torch.device
-    ) -> Tuple[list, list]:
+    batch: torch.Tensor, feature_name_list: list, device: torch.device
+) -> Tuple[list, list]:
     # collects metadata vectors and determines the size of their second dimensions
-    
+
     if feature_name_list is None:
         return None, None
-    
+
     collected_metadata_vectors = []
     collected_metadata_sec_dim_shape = []
 
@@ -66,9 +67,12 @@ def model_summary_n_graph(model, tmp_input_data, OUTDIR):
     # tabular summary of the model architecture & parameters, etc.
     summary(
         model=model,
-        input_data=tmp_input_data if len(tmp_input_data) < 2 else tmp_input_data[:-1],    
+        input_data=tmp_input_data if len(tmp_input_data) < 2 else tmp_input_data[:-1],
         col_names=[
-            "input_size", "output_size", "num_params", "params_percent", 
+            "input_size",
+            "output_size",
+            "num_params",
+            "params_percent",
             # "kernel_size", "mult_adds", "trainable"
         ],
         col_width=20,
@@ -77,24 +81,23 @@ def model_summary_n_graph(model, tmp_input_data, OUTDIR):
     )
 
     # plot the model architecture
-    # more settings possible, e.g. direction how graph is plotted (graph_dir param), 
+    # more settings possible, e.g. direction how graph is plotted (graph_dir param),
     # check out https://github.com/mert-kurttutan/torchview?tab=readme-ov-file#documentation
     model_graph_c = draw_graph(
-        model, 
-        input_data=tmp_input_data, 
+        model,
+        input_data=tmp_input_data,
         save_graph=True,
-        depth=1,   # only top level model layers, tensors & operations shown
+        depth=1,  # only top level model layers, tensors & operations shown
         filename="model_architecture_condensed",
         directory=OUTDIR,
     )
-    model_graph_c.visual_graph.render(format='svg')
+    model_graph_c.visual_graph.render(format="svg")
 
     model_graph_w = draw_graph(
-        model, 
-        input_data=tmp_input_data, 
+        model,
+        input_data=tmp_input_data,
         save_graph=True,
         filename="model_architecture",
         directory=OUTDIR,
     )
-    model_graph_w.visual_graph.render(format='svg')
-    
+    model_graph_w.visual_graph.render(format="svg")

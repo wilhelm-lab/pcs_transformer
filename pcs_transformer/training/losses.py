@@ -14,22 +14,22 @@ def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
     """
 
     if loss_name is not None:
-        if loss_name == "cross_entropy_loss":  
+        if loss_name == "cross_entropy_loss":
             criterion = nn.CrossEntropyLoss(reduction=loss_reduction)
 
         elif loss_name == "binary_cross_entropy_loss":
-           criterion = nn.BCELoss(reduction=loss_reduction)
+            criterion = nn.BCELoss(reduction=loss_reduction)
 
         elif loss_name == "mean_squared_error_loss":
             criterion = nn.MSELoss(reduction=loss_reduction)
-        
+
         elif loss_name == "mean_absolute_error_loss":
             criterion = nn.L1Loss(reduction=loss_reduction)
 
-        elif loss_name == "cosine_embedding_loss":     
+        elif loss_name == "cosine_embedding_loss":
             criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
 
-        elif loss_name == "euclidean_distance_loss":  
+        elif loss_name == "euclidean_distance_loss":
             criterion = nn.PairwiseDistance(p=2)
 
         else:
@@ -46,20 +46,24 @@ def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
         elif model_flavour == "relative":
             criterion = nn.MSELoss(reduction=loss_reduction)
         else:
-            raise ValueError(f"you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'")
-    
+            raise ValueError(
+                f"you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'"
+            )
+
     return criterion
 
 
 def calc_loss(prediction, label, criterion):
     # shape of prediction: (batch_size, nr_of_charge_states)
     # The loss is calculated using the selected loss function.
-     
+
     if isinstance(criterion, nn.CosineEmbeddingLoss):
         # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
-        target = torch.ones(label.shape[0])  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
+        target = torch.ones(
+            label.shape[0]
+        )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
         loss = criterion(prediction, label, target)
-    
+
     elif isinstance(criterion, nn.CrossEntropyLoss):
         # this is the dominant charge state case
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
