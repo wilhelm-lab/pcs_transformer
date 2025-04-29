@@ -15,8 +15,6 @@ class PositionalEncoding(nn.Module):
     used to inject the position information of each token in the input sequence.
     It uses sine and cosine functions of different frequencies to generate the positional encoding.
 
-    TODO update with concepts from https://www.kaggle.com/
-
     Initialization:
 
     Args:
@@ -30,14 +28,18 @@ class PositionalEncoding(nn.Module):
 
         Returns:
             x: input tensor with positional encodings added.
+
+    Author: Ayla Schröder
     """
 
-    def __init__(self, d_model, max_seq_length):
+    def __init__(self, d_model: int, max_seq_length: int):
         """initializes the PositionalEncoding class
 
         Args:
             d_model (int): dimension of the model's input.
             max_seq_length (int): maximum length of the sequence for which positional encodings are pre-computed.
+
+        Author: Ayla Schröder
         """
         super(PositionalEncoding, self).__init__()
         # A tensor filled with zeros, which will be populated with positional encodings.
@@ -55,7 +57,7 @@ class PositionalEncoding(nn.Module):
         # pe is registered as a buffer, which means it will be part of the module's state but will not be considered a trainable parameter.
         self.register_buffer("pe", pe.unsqueeze(0))
 
-    def forward(self, x):
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         """adds the positional encodings to the input x
 
         adds information about the position of tokens within the sequence. Since the transformer model lacks inherent knowledge
@@ -65,9 +67,11 @@ class PositionalEncoding(nn.Module):
         uses the first x.size(1) elements of pe to ensure that the positional encodings match the actual sequence length of x
 
         Args:
-            x (tensor): input tensor of shape (batch_size, seq_length, d_model).
+            x (torch.Tensor): input tensor of shape (batch_size, seq_length, d_model).
 
         Returns:
-            tensor: input tensor with positional encodings added.
+            torch.Tensor: input tensor with positional encodings added.
+
+        Author: Ayla Schröder
         """
         return x + self.pe[:, : x.size(1)]

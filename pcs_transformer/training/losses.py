@@ -7,10 +7,26 @@ import torch
 import torch.nn as nn
 
 
-def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
-    """https://pytorch.org/docs/stable/nn.html#loss-functions
+def initialize_loss_criterion(
+    loss_name: str, loss_reduction: str, model_flavour: str
+) -> torch.nn.Module:
+    """initialize loss criterion
 
-    TODO docu
+    currently using pre-defined functions: https://pytorch.org/docs/stable/nn.html#loss-functions
+
+    Args:
+        loss_name (str): name of the loss function to be used
+        loss_reduction (str): reduction method for the loss function
+        model_flavour (str): flavour of the model (dominant, observed, relative)
+
+    Returns:
+        criterion (torch.nn.Module): initialized loss function
+
+    Raises:
+        NotImplementedError: if the loss function is not implemented
+        ValueError: if the model flavour is not one of the predefined ones
+
+    Author: Ayla Schröder
     """
 
     if loss_name is not None:
@@ -31,6 +47,8 @@ def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
 
         elif loss_name == "euclidean_distance_loss":
             criterion = nn.PairwiseDistance(p=2)
+
+        # TODO add custom loss functions
 
         else:
             raise NotImplementedError(
@@ -53,9 +71,23 @@ def initialize_loss_criterion(loss_name, loss_reduction, model_flavour):
     return criterion
 
 
-def calc_loss(prediction, label, criterion):
-    # shape of prediction: (batch_size, nr_of_charge_states)
-    # The loss is calculated using the selected loss function.
+def calc_loss(
+    prediction: torch.Tensor, label: torch.Tensor, criterion: torch.nn.Module
+) -> torch.Tensor:
+    """calculate loss
+
+    The loss is calculated using the selected loss function. The loss function is applied to the prediction and label.
+
+    Args:
+        prediction (torch.Tensor): model prediction of shape (batch_size, nr_of_charge_states)
+        label (torch.Tensor): true label
+        criterion (torch.nn.Module): loss function
+
+    Returns:
+        loss (torch.Tensor): calculated loss
+
+    Author: Ayla Schröder
+    """
 
     if isinstance(criterion, nn.CosineEmbeddingLoss):
         # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
@@ -73,7 +105,6 @@ def calc_loss(prediction, label, criterion):
     else:
         loss = criterion(prediction, label)
 
+    # TODO add custom loss functions
+
     return loss
-
-
-# TODO add custom loss functions & their usage to above methods

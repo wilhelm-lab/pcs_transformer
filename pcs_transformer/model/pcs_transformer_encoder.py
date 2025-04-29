@@ -5,6 +5,8 @@ Can handle metadata inputs.
 Author: Ayla Schröder
 """
 
+from typing import Iterable
+
 import torch
 import torch.nn as nn
 
@@ -12,34 +14,58 @@ from ..layers.positional_encoding import PositionalEncoding
 
 
 class PrecursorChargeStateTransformerEncoder(nn.Module):
-    """_summary_
+    """Transformer Encoder model for precursor charge state (distribution) prediction.
 
-    Args:
-        nn (_type_): _description_
+    The model is based on the nn.TransformerEncoderLayer module from PyTorch.
+    It can handle metadata inputs by integrating them before the Transformer Encoder layers.
+    It can be used for different prediction tasks (relative, observed, dominant charge state (distribution)) by changing the final activation function.
+    The model can also handle different metadata features by using a list of metadata feature names and their corresponding shapes.
 
-    Returns:
-        csd_prediction (): shape (batch_size, nr_of_charge_states)
+    Author: Ayla Schröder
     """
 
     def __init__(
         self,
-        embedding_output_dim,
-        max_seq_len,
-        alphabet,
-        num_heads,
-        ff_dim,
-        transformer_dropout,
-        num_transformer_layers,
-        num_charges,
-        model_flavour="relative",
-        model_features=None,  # these are the metadata features
-        metadata_sec_dim_shapes=None,
+        embedding_output_dim: int,
+        max_seq_len: int,
+        alphabet: Iterable,
+        num_heads: int,
+        ff_dim: int,
+        transformer_dropout: float,
+        num_transformer_layers: int,
+        num_charges: int,
+        model_flavour: str = "relative",
+        model_features: Iterable = None,
+        metadata_sec_dim_shapes: Iterable = None,
     ):
+        """Initialize the PrecursorChargeStateTransformerEncoder model.
+
+        This model is based on the nn.TransformerEncoderLayer module from PyTorch.
+
+        Args:
+            embedding_output_dim (int): Dimension of the output embedding.
+            max_seq_len (int): Maximum sequence length.
+            alphabet (Iterable): Iterable of amino acids (alphabet).
+            num_heads (int): Number of attention heads.
+            ff_dim (int): Dimension of the feedforward network.
+            transformer_dropout (float): Dropout rate for the Transformer layers.
+            num_transformer_layers (int): Number of Transformer layers.
+            num_charges (int): Number of charge states.
+            model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
+            model_features (Iterable, optional): List of metadata feature names. Defaults to None.
+            metadata_sec_dim_shapes (Iterable, optional): List of shapes for the metadata features. Defaults to None.
+
+        Raises:
+            ValueError: If metadata_feature_dimensions is not provided when model_features is provided.
+            ValueError: If an invalid model_flavour is provided.
+
+        Author: Ayla Schröder
+        """
         super(PrecursorChargeStateTransformerEncoder, self).__init__()
 
-        # tie the count of embeddings to the size of the vocabulary (count of amino acids)
         self.embedding_output_dim = embedding_output_dim
         self.max_seq_len = max_seq_len
+        # tie the count of embeddings to the size of the vocabulary (count of amino acids)
         self.embeddings_count = len(alphabet)
         self.num_heads = num_heads
         self.ff_dim = ff_dim
@@ -140,8 +166,25 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             )
 
     def forward(
-        self, src, list_of_meta_tensors=None, meta_integration_way="pre_transf_mult"
-    ):
+        self,
+        src: torch.Tensor,
+        list_of_meta_tensors: Iterable = None,
+        meta_integration_way: str = "pre_transf_mult",
+    ) -> torch.Tensor:
+        """Forward pass of the model.
+
+        Args:
+            src (torch.Tensor): input sequence of shape (batch_size, seq_length)
+            list_of_meta_tensors (Iterable, optional): list of metadata tensors. Defaults to None.
+            meta_integration_way (str, optional): way to integrate metadata. Defaults to "pre_transf_mult",
+                the multiplication before the Transformer Encoder part. Alternative value is "pre_transf_concat"
+                for concatenation instead of multiplication.
+
+        Returns:
+            torch.Tensor (csd_prediction): charge state distribution prediction vector of shape (batch_size, nr_of_charge_states)
+
+        Author: Ayla Schröder
+        """
         # just hand over list_of_meta_tensors=None if no metadata is available
 
         # k-hot encoded vectors, output shape: [32, 30, 64] (batch_size, seq_length, embedding_output_dim)

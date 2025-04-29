@@ -3,7 +3,8 @@
 Author: Ayla Schröder
 """
 
-from typing import Tuple
+from pathlib import Path
+from typing import Iterable, Tuple, Union
 
 import torch
 from torchinfo import summary
@@ -11,9 +12,17 @@ from torchview import draw_graph
 
 
 class EarlyStopper:
-    # adjusted from https://stackoverflow.com/a/73704579
+    """Early stopping class to stop training if validation loss does not improve for a certain number of epochs
 
-    def __init__(self, patience=1, min_delta=0):
+    adjusted from https://stackoverflow.com/a/73704579
+    """
+
+    def __init__(self, patience: int = 1, min_delta: float = 0):
+        """
+        Args:
+            patience (int): number of epochs with no improvement after which training will be stopped
+            min_delta (float): minimum change to be considered an improvement
+        """
         self.patience = patience
         self.min_delta = min_delta
 
@@ -21,7 +30,17 @@ class EarlyStopper:
         self.min_validation_loss = float("inf")
         self.best_model_state = None
 
-    def early_stop(self, validation_loss, model):
+    def early_stop(self, validation_loss: float, model: torch.nn.Module) -> bool:
+        """Check if the validation loss has improved and update the model state accordingly
+
+        Args:
+            validation_loss (float): current validation loss
+            model (torch.nn.Module): model to be saved if validation loss improves
+
+        Returns:
+            bool: True if training should be stopped, False otherwise
+        """
+
         if validation_loss < self.min_validation_loss:
             self.min_validation_loss = validation_loss
             self.epochs_wo_improvement = 0
@@ -37,9 +56,24 @@ class EarlyStopper:
 
 
 def metadata_vector_collector(
-    batch: torch.Tensor, feature_name_list: list, device: torch.device
-) -> Tuple[list, list]:
-    # collects metadata vectors and determines the size of their second dimensions
+    batch: torch.Tensor, feature_name_list: Iterable, device: torch.device
+) -> Tuple[Iterable, Iterable]:
+    """Collect metadata vectors from the batch and determine their second dimension size
+
+    Args:
+        batch (torch.Tensor): batch of data
+        feature_name_list (Iterable): list of feature names to collect
+        device (torch.device): device to move the metadata vectors to
+
+    Returns:
+        Iterable: collected metadata vectors
+        Iterable: second dimension sizes of the metadata vectors
+
+    Raises:
+        ValueError: if a feature name is not found in the batch
+
+    Author: Ayla Schröder
+    """
 
     if feature_name_list is None:
         return None, None
@@ -63,7 +97,19 @@ def metadata_vector_collector(
     return collected_metadata_vectors, collected_metadata_sec_dim_shape
 
 
-def model_summary_n_graph(model, tmp_input_data, OUTDIR):
+def model_summary_n_graph(
+    model: torch.nn.Module, tmp_input_data: Union[Iterable, torch.Tensor], OUTDIR: Path
+):
+    """tabular summary & model architecture graph
+
+    Args:
+        model (torch.nn.Module): model to be summarized
+        tmp_input_data (Union[Iterable, torch.Tensor]): input data for the model, either a list of several tensor inputs or a single tensor
+        OUTDIR (Path): output directory for the model architecture graph
+
+    Author: Ayla Schröder
+    """
+
     # tabular summary of the model architecture & parameters, etc.
     summary(
         model=model,

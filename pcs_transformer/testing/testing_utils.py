@@ -3,26 +3,48 @@
 Author: Ayla Schröder
 """
 
+from pathlib import Path
+from typing import Iterable, Tuple
+
 import pandas as pd
 import torch
 
 from ..training.losses import calc_loss
-from ..training.torch_model_training import metadata_vector_collector
+from ..training.training_utils import metadata_vector_collector
 
 
 def test_model_n_report(
-    pcs_transformer_encoder,
-    hugg_dataset,
-    device,
-    criterion,
-    seq_column,
-    label_column,
-    meta_feature_names,
-    meta_integration_way,
-    model_name,
-    outdir,
-):
-    # TODO add docstring
+    pcs_transformer_encoder: torch.nn.Module,
+    hugg_dataset: object,
+    device: torch.device,
+    criterion: torch.nn.Module,
+    seq_column: str,
+    label_column: str,
+    meta_feature_names: Iterable,
+    meta_integration_way: str,
+    model_name: str,
+    outdir: Path,
+) -> Tuple[Iterable, pd.DataFrame]:
+    """Model inference on test set and reporting of results.
+
+    Args:
+        pcs_transformer_encoder (torch.nn.Module): Transformer model for protein charge state prediction.
+        hugg_dataset (object): dlomix Charge Dataset object containing the test data.
+        device (torch.device): CUDA device for model inference.
+        criterion (torch.nn.Module): Loss function for model evaluation.
+        seq_column (str): column name for the sequence information.
+        label_column (str): column name for the label information.
+        meta_feature_names (Iterable): list of metadata feature names.
+        meta_integration_way (str): integration method for metadata features. Input to the model.
+        model_name (str): name of the model.
+        outdir (Path): output directory for saving the results.
+
+    Returns:
+        Iterable (collected_losses_list): list of loss values, one for each test sequence.
+        pd.DataFrame (test_predictions_df): DataFrame containing the test predictions and losses per test sequence.
+
+    Author: Ayla Schröder
+    """
 
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
