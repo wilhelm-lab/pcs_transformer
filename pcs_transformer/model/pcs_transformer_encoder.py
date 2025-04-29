@@ -26,14 +26,14 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
     def __init__(
         self,
-        embedding_output_dim: int,
         max_seq_len: int,
-        alphabet: Iterable,
-        num_heads: int,
-        ff_dim: int,
-        transformer_dropout: float,
-        num_transformer_layers: int,
         num_charges: int,
+        alphabet: Iterable,
+        embedding_output_dim: int = 64,
+        num_heads: int = 16,
+        ff_dim: int = 32,
+        transformer_dropout: float = 0.1,
+        num_transformer_layers: int = 6,
         model_flavour: str = "relative",
         model_features: Iterable = None,
         metadata_sec_dim_shapes: Iterable = None,
@@ -43,14 +43,14 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         This model is based on the nn.TransformerEncoderLayer module from PyTorch.
 
         Args:
-            embedding_output_dim (int): Dimension of the output embedding.
             max_seq_len (int): Maximum sequence length.
+            num_charges (int): Number of charge states. Starting from charge state 1.
             alphabet (Iterable): Iterable of amino acids (alphabet).
-            num_heads (int): Number of attention heads.
-            ff_dim (int): Dimension of the feedforward network.
-            transformer_dropout (float): Dropout rate for the Transformer layers.
-            num_transformer_layers (int): Number of Transformer layers.
-            num_charges (int): Number of charge states.
+            embedding_output_dim (int): Dimension of the output embedding. Defaults to 64.
+            num_heads (int): Number of attention heads. Defaults to 16.
+            ff_dim (int): Dimension of the feedforward network. Defaults to 32.
+            transformer_dropout (float): Dropout rate for the Transformer layers. Defaults to 0.1.
+            num_transformer_layers (int): Number of Transformer layers. Defaults to 6.
             model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
             model_features (Iterable, optional): List of metadata feature names. Defaults to None.
             metadata_sec_dim_shapes (Iterable, optional): List of shapes for the metadata features. Defaults to None.
@@ -61,6 +61,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         Author: Ayla Schröder
         """
+
         super(PrecursorChargeStateTransformerEncoder, self).__init__()
 
         self.embedding_output_dim = embedding_output_dim
