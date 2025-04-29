@@ -1,5 +1,5 @@
-from .evaluation import apply_eval_metrices
-from .losses import calc_loss, initialize_loss_criterion
+from .evaluation_utils import apply_eval_metrices
+from .loss_utils import calc_loss, initialize_loss_criterion
 from .training_utils import (
     EarlyStopper,
     metadata_vector_collector,

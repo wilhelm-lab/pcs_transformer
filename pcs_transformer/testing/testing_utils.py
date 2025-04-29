@@ -9,7 +9,7 @@ from typing import Iterable, Tuple
 import pandas as pd
 import torch
 
-from ..training.losses import calc_loss
+from ..training.loss_utils import calc_loss
 from ..training.training_utils import metadata_vector_collector
 
 
