@@ -80,8 +80,8 @@ def test_model_n_report(
             # get & save the predicted dominant charge state
             if "dominant" in label_column:
                 test_predictions.append(
-                    test_charge_prediction.argmax(dim=1)
-                )  # for classification
+                    test_charge_prediction.argmax(dim=1) + 1
+                )  # for classification; +1 is needed, cause cs starts at 1, index is 0-based
 
     collected_losses_list = torch.cat(collected_test_losses).cpu().numpy()
 
