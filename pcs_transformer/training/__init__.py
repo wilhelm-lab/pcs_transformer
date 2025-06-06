@@ -1,4 +1,4 @@
-from .evaluation_utils import apply_eval_metrices
+from .evaluation_utils import apply_eval_metrices_batchwise
 from .loss_utils import calc_loss, initialize_loss_criterion
 from .training_utils import (
     EarlyStopper,
@@ -12,5 +12,5 @@ __all__ = [
     "EarlyStopper",
     "metadata_vector_collector",
     "model_summary_n_graph",
-    "apply_eval_metrices",
+    "apply_eval_metrices_batchwise",
 ]

@@ -29,7 +29,7 @@ from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.testing import test_model_n_report
 from pcs_transformer.training import (
     EarlyStopper,
-    apply_eval_metrices,
+    apply_eval_metrices_batchwise,
     calc_loss,
     initialize_loss_criterion,
     metadata_vector_collector,
@@ -198,7 +198,7 @@ def train_n_validate(
 
                 # calc & collect more eval metrices per batch
                 if metric_list is not None:
-                    eval_metrices_per_batch = apply_eval_metrices(
+                    eval_metrices_per_batch = apply_eval_metrices_batchwise(
                         val_prediction, val_label, eval_metrices_per_batch, metric_list
                     )
 

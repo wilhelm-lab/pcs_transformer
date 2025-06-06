@@ -9,7 +9,7 @@ import torch
 import torch.nn.functional as F
 
 
-def apply_eval_metrices(
+def apply_eval_metrices_batchwise(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
     eval_metrices_per_batch: dict,
