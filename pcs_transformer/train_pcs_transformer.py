@@ -190,16 +190,19 @@ def train_n_validate(
                     list_of_meta_tensors=val_metadata_vectors,
                     meta_integration_way=meta_integration_way,
                 )
-                # 1 value per sequence
-                val_loss = calc_loss(val_prediction, val_label, criterion)
-
                 # collect mean validation loss per batch
-                eval_metrices_per_batch["val_loss"] += val_loss.item()
+                eval_metrices_per_batch["val_loss"] += calc_loss(
+                    val_prediction, val_label, criterion
+                ).item()
 
                 # calc & collect more eval metrices per batch
                 if metric_list is not None:
                     eval_metrices_per_batch = apply_eval_metrices_batchwise(
-                        val_prediction, val_label, eval_metrices_per_batch, metric_list
+                        val_prediction,
+                        val_label,
+                        eval_metrices_per_batch,
+                        metric_list,
+                        split="val",
                     )
 
         # at the end of the epoch, once report average metrices across epoch (divide summed means by # of batches)
