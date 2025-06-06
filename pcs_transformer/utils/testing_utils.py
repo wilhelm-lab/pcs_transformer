@@ -9,8 +9,8 @@ from typing import Iterable, Tuple
 import pandas as pd
 import torch
 
-from ..training.loss_utils import calc_loss
-from ..training.training_utils import metadata_vector_collector
+from .loss_utils import calc_loss
+from .training_utils import metadata_vector_collector
 
 
 def test_model_n_report(

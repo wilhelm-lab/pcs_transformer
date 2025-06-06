@@ -1,4 +1,4 @@
-"""methods to initialize & apply Pytorch loss functions & room for definition of custom losses
+"""method to apply Pytorch evaluation metrics & definition of custom metrics (untill they are moved to dlomix)
 
 Author: Ayla Schröder
 """
