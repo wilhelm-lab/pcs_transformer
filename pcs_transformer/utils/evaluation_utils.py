@@ -7,27 +7,27 @@ from typing import Iterable
 import numpy as np
 import torch
 import torch.nn.functional as F
-from dlomix.eval import adjusted_mean_absolute_error, adjusted_mean_squared_error
-
-
-def adjusted_mean_x_error_batchwise(
-    predicted_label: torch.Tensor,
-    actual_label: torch.Tensor,
-    function: callable,
-):
-    # this is soooo inefficient --> use 2 methods below!
-    batch_size = actual_label.size(0)
-    results = []
-
-    for i in range(batch_size):
-        results.append(function(actual_label[i], predicted_label[i]))
-
-    return torch.tensor(results)
 
 
 def masked_mean_squared_error(
     predicted_label: torch.Tensor, actual_label: torch.Tensor
 ) -> torch.Tensor:
+    """efficient re-implementation of dlomix' adjusted_mean_squared_error, but batch-wise
+
+    For two vectors, discard those components that
+    are 0 in both vectors and compute the mean
+    squared error for the adjusted vector.
+
+    Args:
+        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
+        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
+
+    Returns:
+        torch.Tensor: sequence-wise masked mean squared error, shape: (batchsize,)
+
+    Author:
+        Ayla Schröder
+    """
     # Calculate squared errors
     squared_errors = F.mse_loss(predicted_label, actual_label, reduction="none")
 
@@ -49,6 +49,21 @@ def masked_mean_squared_error(
 def masked_mean_absolute_error(
     predicted_label: torch.Tensor, actual_label: torch.Tensor
 ) -> torch.Tensor:
+    """efficient re-implementation of dlomix' adjusted_mean_absolute_error, but batch-wise
+
+    For two vectors, discard those components that
+    are 0 in both vectors and compute the mean
+    absolute error for the adjusted vector.
+
+    predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
+        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
+
+    Returns:
+        torch.Tensor: sequence-wise masked mean absolute error, shape: (batchsize,)
+
+    Author:
+        Ayla Schröder
+    """
     # Calculate absolute errors
     abs_errors = F.l1_loss(predicted_label, actual_label, reduction="none")
 
@@ -142,23 +157,15 @@ def apply_eval_metrices_batchwise(
         )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
 
     # dlomix' adjusted_mean_squared_error & adjusted_mean_absolute_error are for a single sequence
-    # adjusted_mean_x_error_batchwise wraps it
-    if "adj_mse" in metric_list:
-        eval_metrices_per_batch[f"{split}_mse"] += (
-            adjusted_mean_x_error_batchwise(
-                predicted_label, actual_label, adjusted_mean_squared_error
-            )
-            .mean()
-            .item()
+    # the 2 methods below are efficient batch-wise re-implementations of these 2 metrics
+    if "masked_mse" in metric_list:
+        eval_metrices_per_batch[f"{split}_masked_mse"] += (
+            masked_mean_squared_error(predicted_label, actual_label).mean().item()
         )
 
-    if "adj_mae" in metric_list:
-        eval_metrices_per_batch[f"{split}_mse"] += (
-            adjusted_mean_x_error_batchwise(
-                predicted_label, actual_label, adjusted_mean_absolute_error
-            )
-            .mean()
-            .item()
+    if "masked_mae" in metric_list:
+        eval_metrices_per_batch[f"{split}_masked_mae"] += (
+            masked_mean_absolute_error(predicted_label, actual_label).mean().item()
         )
 
     # TODO add more evaluation metrices
