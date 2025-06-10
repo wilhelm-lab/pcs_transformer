@@ -130,7 +130,7 @@ def train_n_validate(
                 list_of_meta_tensors=train_metadata_vectors,
                 meta_integration_way=meta_integration_way,
             )
-            # loss reduction="mean": 1 value per batch
+            # collect mean training loss per batch
             train_loss = calc_loss(charge_prediction, train_label, criterion)
             eval_metrices_per_batch["train_loss"] += train_loss.item()
 
@@ -307,7 +307,7 @@ def train_val_test_pipeline(hyperparameters):
             loss_name=config.training["loss_method"]
             if "loss_method" in config.training.keys()
             else None,
-            loss_reduction="mean",  # for training & validation
+            loss_reduction="mean",  # for training & validation, mean per batch
             model_flavour=config.model["model_flavour"],
         )
 
@@ -358,7 +358,7 @@ def train_val_test_pipeline(hyperparameters):
             loss_name=config.training["loss_method"]
             if "loss_method" in config.training.keys()
             else None,
-            loss_reduction="none",  # for testing
+            loss_reduction="none",  # for testing keep info per sequence separate
             model_flavour=config.model["model_flavour"],
         )
 
