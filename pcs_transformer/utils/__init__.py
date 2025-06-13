@@ -1,5 +1,6 @@
 from .evaluation_utils import (
-    apply_eval_metrices_batchwise,
+    apply_eval_metrics_batchwise,
+    apply_eval_metrics_per_seq,
     masked_mean_absolute_error,
     masked_mean_squared_error,
 )
@@ -17,8 +18,9 @@ __all__ = [
     "EarlyStopper",
     "metadata_vector_collector",
     "model_summary_n_graph",
-    "apply_eval_metrices_batchwise",
+    "apply_eval_metrics_batchwise",
     "test_model_n_report",
     "masked_mean_squared_error",
     "masked_mean_absolute_error",
+    "apply_eval_metrics_per_seq",
 ]
