@@ -7,6 +7,14 @@ from typing import Iterable
 import numpy as np
 import torch
 import torch.nn.functional as F
+from torchmetrics.classification import (
+    MulticlassAccuracy,
+    MulticlassF1Score,
+    MulticlassMatthewsCorrCoef,
+    MulticlassPrecision,
+    MulticlassRecall,
+    MulticlassSpecificity,
+)
 from torchmetrics.regression import JensenShannonDivergence, PearsonCorrCoef
 
 
@@ -193,12 +201,16 @@ def apply_eval_metrics_batchwise(
         ).item()
 
     if "js_div" in metric_list:
+        # TODO fix
         js_div = JensenShannonDivergence(reduction="mean").to(device)
         eval_metrics_per_batch[f"{split}_js_div"] += js_div(
             predicted_label, actual_label
         )
 
+    # TODO add Hinge loss w/ multiclass_mode='one-vs-all'
+
     # TODO add more evaluation metrics
+    # e.g. Hamming distance for observed CSD case
 
     return eval_metrics_per_batch
 
@@ -210,7 +222,7 @@ def apply_eval_metrics_per_seq(
     metric_list: Iterable,
     device: torch.device,
     split: str = "test",
-):
+) -> dict:
     """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 value per sequence/entry of the input tensors
 
     This method can be called once per batch or on a whole dataset.
@@ -310,3 +322,57 @@ def apply_eval_metrics_per_seq(
     # TODO add more evaluation metrics
 
     return eval_metrics_per_seq
+
+
+def global_classification_eval_metrices(
+    predicted_label: torch.Tensor,
+    actual_label: torch.Tensor,
+    global_eval_metrics: dict,
+    metric_list: Iterable,
+    split: str = "test",
+    classification_threshold: float = 0.0,
+) -> dict:
+    # confusion matrix scores: each (except MCC) returns a single metric value per class (here CS)
+
+    pred_label_category = (predicted_label > classification_threshold).int()
+    actual_label_category = (actual_label > classification_threshold).int()
+    num_classes = predicted_label.shape[1]
+
+    if "accuracy" in metric_list:
+        accuracy = MulticlassAccuracy(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_accuracy"] += accuracy(
+            pred_label_category, actual_label_category
+        )
+
+    if "precision" in metric_list:
+        precision = MulticlassPrecision(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_precision"] += precision(
+            pred_label_category, actual_label_category
+        )
+
+    if "recall" in metric_list:
+        recall = MulticlassRecall(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_recall"] += recall(
+            pred_label_category, actual_label_category
+        )
+
+    if "specificity" in metric_list:
+        specificity = MulticlassSpecificity(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_specificity"] += specificity(
+            pred_label_category, actual_label_category
+        )
+
+    if "f1" in metric_list:
+        f1 = MulticlassF1Score(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_f1"] += f1(
+            pred_label_category, actual_label_category
+        )
+
+    if "mcc" in metric_list:
+        # ballanced, binary classification
+        mcc = MulticlassMatthewsCorrCoef(num_classes=num_classes)
+        global_eval_metrics[f"{split}_mcc"] += mcc(
+            pred_label_category, actual_label_category
+        )
+
+    return global_eval_metrics
