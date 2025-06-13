@@ -3,12 +3,11 @@
 Author: Ayla Schröder
 """
 
-from pathlib import Path
-from typing import Iterable, Tuple
+from typing import Iterable
 
-import pandas as pd
 import torch
 
+from .evaluation_utils import apply_eval_metrics_per_seq
 from .loss_utils import calc_loss
 from .training_utils import metadata_vector_collector
 
@@ -22,9 +21,8 @@ def test_model_n_report(
     label_column: str,
     meta_feature_names: Iterable,
     meta_integration_way: str,
-    model_name: str,
-    outdir: Path,
-) -> Tuple[Iterable, pd.DataFrame]:
+    metric_list: Iterable = None,
+) -> dict:
     """Model inference on test set and reporting of results.
 
     Args:
@@ -36,21 +34,23 @@ def test_model_n_report(
         label_column (str): column name for the label information.
         meta_feature_names (Iterable): list of metadata feature names.
         meta_integration_way (str): integration method for metadata features. Input to the model.
-        model_name (str): name of the model.
-        outdir (Path): output directory for saving the results.
+        metric_list (Iterable, optional): list of evaluation metrics to apply. Defaults to None.
 
     Returns:
-        Iterable (collected_losses_list): list of loss values, one for each test sequence.
-        pd.DataFrame (test_predictions_df): DataFrame containing the test predictions and losses per test sequence.
+        joined_eval_metrics_per_seq (dict): predictions, labels, losses and evaluation metrics for each seq of the test set.
 
     Author: Ayla Schröder
     """
 
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
-    collected_test_losses = []
-    test_predictions = []
     test_predictions_vector = []
+    eval_metrics_per_seq = {
+        "test_loss": [],
+    }
+    if metric_list is not None:
+        for met in metric_list:
+            eval_metrics_per_seq[f"test_{met}"] = []
 
     with torch.no_grad():  # No need to compute gradients during inference
         for batch in hugg_dataset.tensor_test_data:
@@ -74,36 +74,46 @@ def test_model_n_report(
             test_predictions_vector.append(test_charge_prediction)
 
             # loss - 1 value per sequence
-            test_loss = calc_loss(test_charge_prediction, test_label, criterion)
-            collected_test_losses.append(test_loss)
+            eval_metrics_per_seq["test_loss"].append(
+                calc_loss(test_charge_prediction, test_label, criterion)
+            )
 
-            # get & save the predicted dominant charge state
-            if "dominant" in label_column:
-                test_predictions.append(
-                    test_charge_prediction.argmax(dim=1) + 1
-                )  # for classification; +1 is needed, cause cs starts at 1, index is 0-based
+            # calculate eval metrics per sequence
+            if metric_list is not None:
+                eval_metrics_per_seq = apply_eval_metrics_per_seq(
+                    predicted_label=test_charge_prediction,
+                    actual_label=test_label,
+                    eval_metrics_per_seq=eval_metrics_per_seq,
+                    metric_list=metric_list,
+                    device=device,
+                    split="test",
+                )
 
-    collected_losses_list = torch.cat(collected_test_losses).cpu().numpy()
+    # save predictions, losses & eval metrics for test set
 
-    # save predictions & losses for test set
-    # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-    new_cols = {
-        "predicted_vector": torch.cat(test_predictions_vector).cpu().numpy().tolist(),
-        "loss": collected_losses_list.tolist(),
-        # TODO check: if the order during batch creation is maintained - is the implicit matching done here correct?
-        "label_cs_vector": hugg_dataset["test"][label_column],
-        "label_dominant_cs": hugg_dataset["test"]["dominant_cs"],
-        "modified_sequence": hugg_dataset["test"]["modified_sequence"],
-        "PXD_ids": hugg_dataset["test"]["PXD_id"],
+    # join the lists of tensors to a numpy array --> for each metric, 1 value per sequence
+    joined_eval_metrics_per_seq = {
+        # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
+        key: torch.cat(val).cpu().detach().numpy()
+        for key, val in eval_metrics_per_seq.items()
     }
+    # add values that are lists or strings
+    joined_eval_metrics_per_seq["predicted_vector"] = (
+        torch.cat(test_predictions_vector).cpu().numpy().tolist()
+    )
+    joined_eval_metrics_per_seq["label_cs_vector"] = hugg_dataset["test"][label_column]
+    joined_eval_metrics_per_seq["label_dominant_cs"] = hugg_dataset["test"][
+        "dominant_cs"
+    ]
+    joined_eval_metrics_per_seq["modified_sequence"] = hugg_dataset["test"][
+        "modified_sequence"
+    ]
+    joined_eval_metrics_per_seq["PXD_ids"] = hugg_dataset["test"]["PXD_id"]
+
     if "dominant" in label_column:
-        new_cols["predicted_dom_cs"] = (
-            torch.cat(test_predictions).cpu().numpy().tolist()
+        # for classification; +1 is needed, cause cs starts at 1, index is 0-based
+        joined_eval_metrics_per_seq["predicted_dom_cs"] = (
+            torch.cat(test_predictions_vector).cpu().numpy().argmax(dim=1) + 1
         )
 
-    test_predictions_df = pd.DataFrame(new_cols)
-    test_predictions_df.to_parquet(
-        outdir / f"{model_name}_test_set_predictions_n_losses.parquet"
-    )
-
-    return collected_losses_list, test_predictions_df
+    return joined_eval_metrics_per_seq

@@ -88,6 +88,7 @@ def apply_eval_metrics_batchwise(
     actual_label: torch.Tensor,
     eval_metrics_per_batch: dict,
     metric_list: Iterable,
+    device: torch.device,
     split: str = "val",
 ) -> dict:
     """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 (mean) value across whole batch
@@ -101,6 +102,7 @@ def apply_eval_metrics_batchwise(
         actual_label (torch.Tensor): actual labels
         eval_metrics_per_batch (dict): dictionary to store evaluation metrics
         metric_list (Iterable): list of evaluation metrics to apply
+        device (torch.device): device where the tensors are
         split (str): split of the dataset, e.g. 'train', 'val', 'test'. Default: 'val'
     Returns:
         dict (eval_metrics_per_batch): dictionary with summed-up batch-wise mean per evaluation metric
@@ -170,7 +172,7 @@ def apply_eval_metrics_batchwise(
 
     if "pcc" in metric_list:
         # needs to know the # of elements (size of batch)
-        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0])
+        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
         eval_metrics_per_batch[f"{split}_pcc"] += (
             (
                 pcc(
@@ -191,7 +193,7 @@ def apply_eval_metrics_batchwise(
         ).item()
 
     if "js_div" in metric_list:
-        js_div = JensenShannonDivergence(reduction="mean")
+        js_div = JensenShannonDivergence(reduction="mean").to(device)
         eval_metrics_per_batch[f"{split}_js_div"] += js_div(
             predicted_label, actual_label
         )
@@ -206,6 +208,7 @@ def apply_eval_metrics_per_seq(
     actual_label: torch.Tensor,
     eval_metrics_per_seq: dict,
     metric_list: Iterable,
+    device: torch.device,
     split: str = "test",
 ):
     """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 value per sequence/entry of the input tensors
@@ -217,6 +220,7 @@ def apply_eval_metrics_per_seq(
         actual_label (torch.Tensor): actual labels
         eval_metrics_per_seq (dict): dictionary to store evaluation metrics
         metric_list (Iterable): list of evaluation metrics to apply
+        device (torch.device): device where the tensors are
         split (str): split of the dataset, e.g. 'train', 'val', 'test'. Default: 'val'
     Returns:
         dict (eval_metrics_per_seq): dictionary with sequence-wise values per evaluation metric
@@ -278,7 +282,7 @@ def apply_eval_metrics_per_seq(
 
     if "pcc" in metric_list:
         # needs to know the # of elements (size of batch)
-        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0])
+        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
         eval_metrics_per_seq[f"{split}_pcc"].append(
             pcc(
                 predicted_label.float().T, actual_label.float().T
@@ -298,9 +302,11 @@ def apply_eval_metrics_per_seq(
         )
 
     if "js_div" in metric_list:
-        js_div = JensenShannonDivergence(reduction="none")
+        js_div = JensenShannonDivergence(reduction="none").to(device)
         eval_metrics_per_seq[f"{split}_js_div"].append(
             js_div(predicted_label, actual_label)
         )
+
+    # TODO add more evaluation metrics
 
     return eval_metrics_per_seq

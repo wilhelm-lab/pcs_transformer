@@ -20,7 +20,8 @@ import torch
 import torch.optim as optim
 import wandb
 import yaml
-from codebase.plotting import plot_eval_metrices, plot_test_set_loss_distribution
+
+# from codebase.plotting import plot_eval_metrics, plot_test_set_loss_distribution
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 from dlomix.data.charge_state import ChargeStateDataset
 from tqdm.auto import tqdm
@@ -28,7 +29,7 @@ from tqdm.auto import tqdm
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
     EarlyStopper,
-    apply_eval_metrices_batchwise,
+    apply_eval_metrics_batchwise,
     calc_loss,
     initialize_loss_criterion,
     metadata_vector_collector,
@@ -90,19 +91,19 @@ def train_n_validate(
 
     # tracks step counts across epochs & batches
     train_step_count = 0
-    # track average eval. metrices per epoch
-    eval_metrices_across_epochs = []
+    # track average eval. metrics per epoch
+    eval_metrics_across_epochs = []
 
     # iterate through epochs, tqdm creates status bar
     for epoch in tqdm(range(number_of_epochs)):
         # mean values per batch are collected & later agg. per epoch
-        eval_metrices_per_batch = {
+        eval_metrics_per_batch = {
             "val_loss": 0.0,
             "train_loss": 0.0,
         }
         if metric_list is not None:
             for met in metric_list:
-                eval_metrices_per_batch[f"val_{met}"] = 0.0
+                eval_metrics_per_batch[f"val_{met}"] = 0.0
 
         # train one epoch
         # ---------------
@@ -132,7 +133,7 @@ def train_n_validate(
             )
             # collect mean training loss per batch
             train_loss = calc_loss(charge_prediction, train_label, criterion)
-            eval_metrices_per_batch["train_loss"] += train_loss.item()
+            eval_metrics_per_batch["train_loss"] += train_loss.item()
 
             # backpropagation on the loss
             # If the loss tensor Q is non-scalar (i.e. its data has more than one element), the backward() function additionally requires specifying the gradient argument:
@@ -191,45 +192,46 @@ def train_n_validate(
                     meta_integration_way=meta_integration_way,
                 )
                 # collect mean validation loss per batch
-                eval_metrices_per_batch["val_loss"] += calc_loss(
+                eval_metrics_per_batch["val_loss"] += calc_loss(
                     val_prediction, val_label, criterion
                 ).item()
 
-                # calc & collect more eval metrices per batch
+                # calc & collect more eval metrics per batch
                 if metric_list is not None:
-                    eval_metrices_per_batch = apply_eval_metrices_batchwise(
-                        val_prediction,
-                        val_label,
-                        eval_metrices_per_batch,
-                        metric_list,
+                    eval_metrics_per_batch = apply_eval_metrics_batchwise(
+                        predicted_label=val_prediction,
+                        actual_label=val_label,
+                        eval_metrics_per_batch=eval_metrics_per_batch,
+                        metric_list=metric_list,
+                        device=device,
                         split="val",
                     )
 
-        # at the end of the epoch, once report average metrices across epoch (divide summed means by # of batches)
+        # at the end of the epoch, once report average metrics across epoch (divide summed means by # of batches)
         # TODO could use a table for logging: https://docs.wandb.ai/guides/track/log/log-tables/
         # convert 1D tensor to numpy - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-        eval_metrices_per_epoch = {
+        eval_metrics_per_epoch = {
             key: val / len(data.tensor_val_data)
             if "val" in key
             else val / len(data.tensor_train_data)
-            for key, val in eval_metrices_per_batch.items()
+            for key, val in eval_metrics_per_batch.items()
         }
-        eval_metrices_per_epoch["epoch"] = epoch
+        eval_metrics_per_epoch["epoch"] = epoch
 
         if lr_scheduler == "ReduceLROnPlateau":
             # Learning rate adjusted based on behaviour of validation loss - once per epoch
-            scheduler.step(eval_metrices_per_epoch["val_loss"])
-            eval_metrices_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0][
+            scheduler.step(eval_metrics_per_epoch["val_loss"])
+            eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0][
                 "lr"
             ]
-        wandb.log(eval_metrices_per_epoch)
+        wandb.log(eval_metrics_per_epoch)
 
-        # store averaged eval metrices, to also save localy
-        eval_metrices_across_epochs.append(eval_metrices_per_epoch)
+        # store averaged eval metrics, to also save localy
+        eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
         # early_stopper checks if validation loss is still decreasing, otherwise stop training
         if early_stopper.early_stop(
-            eval_metrices_per_epoch["val_loss"], pcs_transformer_encoder
+            eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
         ):
             break
 
@@ -238,7 +240,7 @@ def train_n_validate(
     if best_model_state is not None:
         pcs_transformer_encoder.load_state_dict(best_model_state)
 
-    return pcs_transformer_encoder, eval_metrices_across_epochs
+    return pcs_transformer_encoder, eval_metrics_across_epochs
 
 
 def train_val_test_pipeline(hyperparameters):
@@ -315,7 +317,7 @@ def train_val_test_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        pcs_transformer_encoder, eval_metrices_across_epochs = train_n_validate(
+        pcs_transformer_encoder, eval_metrics_across_epochs = train_n_validate(
             pcs_transformer_encoder=pcs_transformer_encoder,
             data=data,  # this contains train & val dataloaders incl. metadata
             seq_col=config.data["sequence_column"],
@@ -326,14 +328,12 @@ def train_val_test_pipeline(hyperparameters):
             **config.training,
         )
 
-        # save the eval metrices
-        eval_metrices_df = pd.DataFrame(eval_metrices_across_epochs)
-        eval_metrices_df.to_csv(
-            Path(config.general["output_dir"]) / "eval_metrices.csv"
-        )
-        plot_eval_metrices(
-            eval_metrices_df=eval_metrices_df, outdir=Path(config.general["output_dir"])
-        )
+        # save the eval metrics (csv cause 1 row per epoch)
+        eval_metrics_df = pd.DataFrame(eval_metrics_across_epochs)
+        eval_metrics_df.to_csv(Path(config.general["output_dir"]) / "eval_metrics.csv")
+        # plot_eval_metrics(
+        #     eval_metrics_df=eval_metrics_df, outdir=Path(config.general["output_dir"])
+        # )
 
         # save the models state_dict (contains all the weights and biases of the model) - recommended approach:
         torch.save(
@@ -363,7 +363,7 @@ def train_val_test_pipeline(hyperparameters):
         )
 
         try:
-            collected_losses_list, test_predictions_df = test_model_n_report(
+            test_predictions_n_eval_per_seq = test_model_n_report(
                 pcs_transformer_encoder=pcs_transformer_encoder,
                 hugg_dataset=data,
                 device=device,
@@ -372,22 +372,38 @@ def train_val_test_pipeline(hyperparameters):
                 label_column=config.data["label_column"],
                 meta_feature_names=config.shared_of_data_n_model["model_features"],
                 meta_integration_way=config.training["meta_integration_way"],
-                model_name=config.general["model_name"],
-                outdir=Path(config.general["output_dir"]),
+                metric_list=config.training["metric_list"],
             )
-            plot_test_set_loss_distribution(
-                collected_losses_list=collected_losses_list,
-                model_name=config.general["model_name"],
-                outdir=Path(config.general["output_dir"]),
-                model_flavour=config.model["model_flavour"],
-                test_predictions_df=test_predictions_df,
+            # log mean & median of all test metrics & loss
+            mean_logging = {}
+            for metric in config.training["metric_list"]:
+                mean_logging[f"test_{metric}_mean"] = np.mean(
+                    test_predictions_n_eval_per_seq[f"test_{metric}"]
+                )
+                mean_logging[f"test_{metric}_median"] = np.median(
+                    test_predictions_n_eval_per_seq[f"test_{metric}"]
+                )
+            mean_logging["test_loss_mean"] = np.mean(
+                test_predictions_n_eval_per_seq["test_loss"]
             )
-            wandb.log(
-                {
-                    "test_loss_mean": np.mean(collected_losses_list),
-                    "test_loss_median": np.median(collected_losses_list),
-                }
+            mean_logging["test_loss_median"] = np.median(
+                test_predictions_n_eval_per_seq["test_loss"]
             )
+            wandb.log(mean_logging)
+
+            test_predictions_df = pd.DataFrame(test_predictions_n_eval_per_seq)
+            test_predictions_df.to_parquet(
+                Path(config.general["output_dir"])
+                / f"{config.general['model_name']}_test_set_predictions_n_losses.parquet"
+            )
+
+            # plot_test_set_loss_distribution(
+            #     model_name=config.general["model_name"],
+            #     outdir=Path(config.general["output_dir"]),
+            #     model_flavour=config.model["model_flavour"],
+            #     test_predictions_df=test_predictions_df,
+            # )
+
         except ValueError as e:
             print("no test split available")
 
