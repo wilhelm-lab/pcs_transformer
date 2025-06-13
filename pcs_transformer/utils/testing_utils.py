@@ -5,6 +5,7 @@ Author: Ayla Schröder
 
 from typing import Iterable
 
+import numpy as np
 import torch
 
 from .evaluation_utils import apply_eval_metrics_per_seq
@@ -113,7 +114,7 @@ def test_model_n_report(
     if "dominant" in label_column:
         # for classification; +1 is needed, cause cs starts at 1, index is 0-based
         joined_eval_metrics_per_seq["predicted_dom_cs"] = (
-            torch.cat(test_predictions_vector).cpu().numpy().argmax(dim=1) + 1
+            np.argmax(torch.cat(test_predictions_vector).cpu().numpy(), axis=1) + 1
         )
 
     return joined_eval_metrics_per_seq
