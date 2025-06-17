@@ -3,7 +3,6 @@
 Author: Ayla Schröder
 """
 
-from math import sqrt
 
 import torch
 import torch.nn as nn
@@ -115,41 +114,44 @@ def calc_loss(
 
     # TODO add custom loss functions
 
-    print("batch of losses before filtering", loss.shape)
+    # print("batch of losses before filtering", loss.shape)
 
     # filter losses to 99% CI if loss_mean_wo_1perc_worst is True
     if loss_mean_wo_1perc_worst:
-        # concept adopted from Chronologer paper (Deep learning from harmonized peptide libraries enables retention time prediction of diverse post translational modifications Damien Beau Wilburn,1,2,3 Ariana E. Shannon,1,2,3 Vic Spicer,4 Alicia L. Richards,5,6,7 Darien Yeung,4,8 Danielle L. Swaney,5,6,7 Oleg V. Krokhin,4 and Brian C. Searle)
-        # get a one-sided 99% confidence interval of loss distribution (assuming a normal distribution)
-        alpha = 0.01  # 1 - confidence_level
-        z_score_loss = norm.ppf(1 - alpha)  # 1-sided, e.g., 2.326 for 99%
+        # # concept adopted from Chronologer paper (Deep learning from harmonized peptide libraries enables retention time prediction of diverse post translational modifications Damien Beau Wilburn,1,2,3 Ariana E. Shannon,1,2,3 Vic Spicer,4 Alicia L. Richards,5,6,7 Darien Yeung,4,8 Danielle L. Swaney,5,6,7 Oleg V. Krokhin,4 and Brian C. Searle)
+        # # get a one-sided 99% confidence interval of loss distribution (assuming a normal distribution)
+        # alpha = 0.01  # 1 - confidence_level
+        # z_score_loss = norm.ppf(1 - alpha)  # 1-sided, e.g., 2.326 for 99%
 
-        mean_loss = torch.mean(loss)
-        std_loss = torch.std(loss, unbiased=True)  # unbiased=True uses n-1
-        n_loss = loss.numel()
+        # mean_loss = torch.mean(loss)
+        # std_loss = torch.std(loss, unbiased=True)  # unbiased=True uses n-1
+        # n_loss = loss.numel()
 
-        # Margin of error
-        margin_loss = z_score_loss * (std_loss / sqrt(n_loss))
+        # # Margin of error
+        # margin_loss = z_score_loss * (std_loss / sqrt(n_loss))
 
-        # one-sided Confidence interval - only upper bound (bad losses)
-        upper = mean_loss + margin_loss
+        # # one-sided Confidence interval - only upper bound (bad losses)
+        # upper = mean_loss + margin_loss
+
+        # only use better 99% quantile
+        upper = torch.quantile(loss, 0.99)
 
         # remove stuff bigger/worse than 99% confidence interval & calc mean on filtered losses
         filtered_losses = loss[loss <= upper]
-        print(
-            "mean loss",
-            mean_loss.item(),
-            "std_loss",
-            std_loss.item(),
-            "n_loss",
-            n_loss,
-            "margin_loss",
-            margin_loss.item(),
-            "upper",
-            upper.item(),
-            "\nafter filtering",
-            filtered_losses.shape,
-        )
+        # print(
+        #     "99% quantile",
+        #     upper.item(),
+        #     # "std_loss",
+        #     # std_loss.item(),
+        #     # "n_loss",
+        #     # n_loss,
+        #     # "margin_loss",
+        #     # margin_loss.item(),
+        #     # "upper",
+        #     # upper.item(),
+        #     "\nafter filtering",
+        #     filtered_losses.shape,
+        # )
 
         return filtered_losses.mean()
 
