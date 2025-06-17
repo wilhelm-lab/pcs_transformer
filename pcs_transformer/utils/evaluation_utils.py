@@ -8,12 +8,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torchmetrics.classification import (
-    MulticlassAccuracy,
-    MulticlassF1Score,
-    MulticlassMatthewsCorrCoef,
-    MulticlassPrecision,
-    MulticlassRecall,
-    MulticlassSpecificity,
+    MultilabelAccuracy,
+    MultilabelF1Score,
+    MultilabelMatthewsCorrCoef,
+    MultilabelPrecision,
+    MultilabelRecall,
+    MultilabelSpecificity,
 )
 from torchmetrics.regression import JensenShannonDivergence, PearsonCorrCoef
 
@@ -330,7 +330,7 @@ def global_classification_eval_metrices(
     global_eval_metrics: dict,
     metric_list: Iterable,
     split: str = "test",
-    classification_threshold: float = 0.0,
+    classification_threshold: float = 0.5,
 ) -> dict:
     """global confusion matrix scores
 
@@ -343,7 +343,7 @@ def global_classification_eval_metrices(
         global_eval_metrics (dict): dict where metric values are added to per key.
         metric_list (Iterable): list of metrics to apply, e.g. ['accuracy', 'precision', 'recall', 'specificity', 'f1', 'mcc'].
         split (str, optional): data split this method is applied on. Term is added to the global_eval_metrics dict keys. Defaults to "test".
-        classification_threshold (float, optional): Threshold used to split gradual values into 2 categories of true & false labels. Defaults to 0.0.
+        classification_threshold (float, optional): Threshold used to split gradual values into 2 categories of true & false labels. Defaults to 0.5.
 
     Returns:
         dict (global_eval_metrics): dictionary, per score 1 vector of single metric value per class (here CS)
@@ -357,38 +357,38 @@ def global_classification_eval_metrices(
     num_classes = predicted_label.shape[1]
 
     if "accuracy" in metric_list:
-        accuracy = MulticlassAccuracy(num_classes=num_classes, average=None)
+        accuracy = MultilabelAccuracy(num_labels=num_classes, average=None)
         global_eval_metrics[f"{split}_accuracy"] += accuracy(
             pred_label_category, actual_label_category
         )
 
     if "precision" in metric_list:
-        precision = MulticlassPrecision(num_classes=num_classes, average=None)
+        precision = MultilabelPrecision(num_labels=num_classes, average=None)
         global_eval_metrics[f"{split}_precision"] += precision(
             pred_label_category, actual_label_category
         )
 
     if "recall" in metric_list:
-        recall = MulticlassRecall(num_classes=num_classes, average=None)
+        recall = MultilabelRecall(num_labels=num_classes, average=None)
         global_eval_metrics[f"{split}_recall"] += recall(
             pred_label_category, actual_label_category
         )
 
     if "specificity" in metric_list:
-        specificity = MulticlassSpecificity(num_classes=num_classes, average=None)
+        specificity = MultilabelSpecificity(num_labels=num_classes, average=None)
         global_eval_metrics[f"{split}_specificity"] += specificity(
             pred_label_category, actual_label_category
         )
 
     if "f1" in metric_list:
-        f1 = MulticlassF1Score(num_classes=num_classes, average=None)
+        f1 = MultilabelF1Score(num_labels=num_classes, average=None)
         global_eval_metrics[f"{split}_f1"] += f1(
             pred_label_category, actual_label_category
         )
 
     if "mcc" in metric_list:
         # ballanced, binary classification
-        mcc = MulticlassMatthewsCorrCoef(num_classes=num_classes)
+        mcc = MultilabelMatthewsCorrCoef(num_labels=num_classes)
         global_eval_metrics[f"{split}_mcc"] += mcc(
             pred_label_category, actual_label_category
         )
