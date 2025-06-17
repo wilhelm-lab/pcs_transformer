@@ -1,0 +1,396 @@
+"""method to apply Pytorch evaluation metrics & definition of custom metrics (untill they are moved to dlomix)
+
+Author: Ayla Schröder
+"""
+from typing import Iterable
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from torchmetrics.classification import (
+    MulticlassAccuracy,
+    MulticlassF1Score,
+    MulticlassMatthewsCorrCoef,
+    MulticlassPrecision,
+    MulticlassRecall,
+    MulticlassSpecificity,
+)
+from torchmetrics.regression import JensenShannonDivergence, PearsonCorrCoef
+
+
+# dlomix' adjusted_mean_squared_error & adjusted_mean_absolute_error don't allow calculation per sequence
+# the 2 methods below are more efficient re-implementations of these 2 metrics - no reduction is applied
+# TODO integrate reduction parameter
+def masked_mean_squared_error(
+    predicted_label: torch.Tensor, actual_label: torch.Tensor
+) -> torch.Tensor:
+    """more efficient re-implementation of dlomix' adjusted_mean_squared_error, but per sequence (no reduction)
+
+    For two vectors, compute the squared errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
+
+    Args:
+        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
+        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
+
+    Returns:
+        torch.Tensor: sequence-wise masked mean squared error, shape: (batchsize,)
+
+    Author:
+        Ayla Schröder
+    """
+    # Calculate squared errors
+    squared_errors = F.mse_loss(predicted_label, actual_label, reduction="none")
+
+    # Create a mask for elements that are not both zero
+    # for torch you can use numpy logic!
+    zero_mask = (predicted_label != 0) & (actual_label != 0)
+
+    # Apply the mask to ignore zero entries in mean calculation
+    masked_errors = squared_errors * zero_mask
+    count_non_zero = zero_mask.sum(dim=1)
+
+    masked_mean_squared_error = masked_errors.sum(dim=1) / (
+        count_non_zero + 1e-8
+    )  # Avoid division by zero
+
+    return masked_mean_squared_error
+
+
+def masked_mean_absolute_error(
+    predicted_label: torch.Tensor, actual_label: torch.Tensor
+) -> torch.Tensor:
+    """more efficient re-implementation of dlomix' adjusted_mean_absolute_error, but per sequence (no reduction)
+
+    For two vectors, compute the absolute errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
+
+    Args:
+        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
+        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
+
+    Returns:
+        torch.Tensor: sequence-wise masked mean absolute error, shape: (batchsize,)
+
+    Author:
+        Ayla Schröder
+    """
+    # Calculate absolute errors
+    abs_errors = F.l1_loss(predicted_label, actual_label, reduction="none")
+
+    # Create a mask for elements that are not both zero
+    # for torch you can use numpy logic!
+    zero_mask = (predicted_label != 0) & (actual_label != 0)
+
+    # Apply the mask to ignore zero entries in mean calculation
+    masked_errors = abs_errors * zero_mask
+    count_non_zero = zero_mask.sum(dim=1)
+
+    masked_mean_absolute_error = masked_errors.sum(dim=1) / (
+        count_non_zero + 1e-8
+    )  # Avoid division by zero
+
+    return masked_mean_absolute_error
+
+
+def apply_eval_metrics_batchwise(
+    predicted_label: torch.Tensor,
+    actual_label: torch.Tensor,
+    eval_metrics_per_batch: dict,
+    metric_list: Iterable,
+    device: torch.device,
+    split: str = "val",
+) -> dict:
+    """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 (mean) value across whole batch
+
+    This method is called once per batch. Each time, the eval metric outputs (mean per batch) are successively added
+    to the corresponding entry in the dict eval_metrics_per_batch.
+    These summed mean metrics per batch will later be divided by the of batches.
+
+    Args:
+        predicted_label (torch.Tensor): predicted labels
+        actual_label (torch.Tensor): actual labels
+        eval_metrics_per_batch (dict): dictionary to store evaluation metrics
+        metric_list (Iterable): list of evaluation metrics to apply
+        device (torch.device): device where the tensors are
+        split (str): split of the dataset, e.g. 'train', 'val', 'test'. Default: 'val'
+    Returns:
+        dict (eval_metrics_per_batch): dictionary with summed-up batch-wise mean per evaluation metric
+
+    Author: Ayla Schröder
+    """
+
+    # returns 1 value per sequence --> calc mean
+    euclid_dist = F.pairwise_distance(predicted_label, actual_label, p=2)
+    if "euclid_dist" in metric_list:
+        eval_metrics_per_batch[f"{split}_euclid_dist"] += euclid_dist.mean().item()
+    if "euclid_sim" in metric_list:
+        eval_metrics_per_batch[f"{split}_euclid_sim"] += (
+            (1 - euclid_dist / np.sqrt(2)).mean().item()
+        )
+
+    if "cosine_sim" in metric_list:
+        # Output of model (csd_prediction) has shape (batch_size, nr_of_charge_states) --> dim=1
+        # cause last step of model is calculating mean across seq.
+        # cosine similarity of 1 == the same, 0 == orthogonal, -1 == inverse direction
+        # returns 1 value per sequence --> calc mean
+        eval_metrics_per_batch[f"{split}_cosine_sim"] += (
+            F.cosine_similarity(predicted_label, actual_label, dim=1).mean().item()
+        )  # (used by Gorshkov et al. as loss & metric)
+
+    if "cross_entropy" in metric_list:
+        # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
+        class_indices = torch.argmax(actual_label, dim=1)
+        # here, reduction "mean" returns single value for the whole batch ('mean': the sum of the output will be divided by the number of elements in the output)
+        eval_metrics_per_batch[f"{split}_cross_entropy"] += F.cross_entropy(
+            predicted_label, class_indices, reduction="mean"
+        ).item()
+
+    # MAE & MSE: reduction "mean" returns single value for the whole batch, but reduction "none" returns a tensor with the same shape as the input
+    # --> unclear in which order mean ins calculated ('mean': the sum of the output will be divided by the number of elements in the output)
+    # do mean calc. outside & be able to define dimensions
+    if "mae" in metric_list:
+        eval_metrics_per_batch[f"{split}_mae"] += (
+            torch.mean(
+                F.l1_loss(predicted_label, actual_label, reduction="none"), dim=1
+            )
+            .mean()
+            .item()
+        )
+
+    # returns mean value per batch
+    if "mse" in metric_list:
+        eval_metrics_per_batch[f"{split}_mse"] += (
+            torch.mean(
+                F.mse_loss(predicted_label, actual_label, reduction="none"), dim=1
+            )
+            .mean()
+            .item()
+        )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
+
+    if "masked_mse" in metric_list:
+        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        eval_metrics_per_batch[f"{split}_masked_mse"] += (
+            masked_mean_squared_error(predicted_label, actual_label).mean().item()
+        )
+
+    if "masked_mae" in metric_list:
+        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        eval_metrics_per_batch[f"{split}_masked_mae"] += (
+            masked_mean_absolute_error(predicted_label, actual_label).mean().item()
+        )
+
+    if "pcc" in metric_list:
+        # needs to know the # of elements (size of batch)
+        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
+        eval_metrics_per_batch[f"{split}_pcc"] += (
+            (
+                pcc(
+                    predicted_label.float().T, actual_label.float().T
+                )  # transpose cause want pcc per sequence
+            )
+            .mean()
+            .item()
+        )
+
+    if "kl_div" in metric_list:
+        eval_metrics_per_batch[f"{split}_kl_div"] += F.kl_div(
+            F.log_softmax(
+                predicted_label, dim=1
+            ),  # input needs to be log-probabilities
+            actual_label.float(),  # if target is not log, log_target param needs to be False (default)
+            reduction="batchmean",
+        ).item()
+
+    if "js_div" in metric_list:
+        # TODO fix
+        js_div = JensenShannonDivergence(reduction="mean").to(device)
+        eval_metrics_per_batch[f"{split}_js_div"] += js_div(
+            predicted_label, actual_label
+        )
+
+    # TODO add Hinge loss w/ multiclass_mode='one-vs-all'
+
+    # TODO add more evaluation metrics
+    # e.g. Hamming distance for observed CSD case
+
+    return eval_metrics_per_batch
+
+
+def apply_eval_metrics_per_seq(
+    predicted_label: torch.Tensor,
+    actual_label: torch.Tensor,
+    eval_metrics_per_seq: dict,
+    metric_list: Iterable,
+    device: torch.device,
+    split: str = "test",
+) -> dict:
+    """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 value per sequence/entry of the input tensors
+
+    This method can be called once per batch or on a whole dataset.
+
+    Args:
+        predicted_label (torch.Tensor): predicted labels
+        actual_label (torch.Tensor): actual labels
+        eval_metrics_per_seq (dict): dictionary to store evaluation metrics
+        metric_list (Iterable): list of evaluation metrics to apply
+        device (torch.device): device where the tensors are
+        split (str): split of the dataset, e.g. 'train', 'val', 'test'. Default: 'val'
+    Returns:
+        dict (eval_metrics_per_seq): dictionary with sequence-wise values per evaluation metric
+
+    Author: Ayla Schröder
+    """
+
+    # returns 1 value per sequence
+    euclid_dist = F.pairwise_distance(predicted_label, actual_label, p=2)
+    if "euclid_dist" in metric_list:
+        eval_metrics_per_seq[f"{split}_euclid_dist"].append(euclid_dist)
+    if "euclid_sim" in metric_list:
+        eval_metrics_per_seq[f"{split}_euclid_sim"].append(1 - euclid_dist / np.sqrt(2))
+
+    if "cosine_sim" in metric_list:
+        # Output of model (csd_prediction) has shape (batch_size, nr_of_charge_states) --> dim=1
+        # cause last step of model is calculating mean across seq.
+        # cosine similarity of 1 == the same, 0 == orthogonal, -1 == inverse direction
+        # returns 1 value per sequence
+        eval_metrics_per_seq[f"{split}_cosine_sim"].append(
+            F.cosine_similarity(predicted_label, actual_label, dim=1)
+        )  # (used by Gorshkov as loss & metric)
+
+    if "cross_entropy" in metric_list:
+        # reduction "none" returns 1 value per sequence
+        # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
+        class_indices = torch.argmax(actual_label, dim=1)
+        eval_metrics_per_seq[f"{split}_cross_entropy"].append(
+            F.cross_entropy(predicted_label, class_indices, reduction="none")
+        )
+
+    # MAE & MSE: reduction "mean" returns single value for the whole batch ('mean': the sum of the output will be divided by the number of elements in the output)
+    # reduction "none" returns a value for each charge state per sequence in the batch --> need to calc mean
+    if "mae" in metric_list:
+        eval_metrics_per_seq[f"{split}_mae"].append(
+            torch.mean(
+                F.l1_loss(predicted_label, actual_label, reduction="none"), dim=1
+            )
+        )  # - suggested by MW
+
+    if "mse" in metric_list:
+        eval_metrics_per_seq[f"{split}_mse"].append(
+            torch.mean(
+                F.mse_loss(predicted_label, actual_label, reduction="none"), dim=1
+            )
+        )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
+
+    if "masked_mae" in metric_list:
+        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        eval_metrics_per_seq[f"{split}_masked_mae"].append(
+            masked_mean_absolute_error(predicted_label, actual_label)
+        )
+
+    if "masked_mse" in metric_list:
+        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        eval_metrics_per_seq[f"{split}_masked_mse"].append(
+            masked_mean_squared_error(predicted_label, actual_label)
+        )
+
+    if "pcc" in metric_list:
+        # needs to know the # of elements (size of batch)
+        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
+        eval_metrics_per_seq[f"{split}_pcc"].append(
+            pcc(
+                predicted_label.float().T, actual_label.float().T
+            )  # transpose cause want pcc per sequence
+        )
+
+    if "kl_div" in metric_list:
+        # both need to be probability distr.
+        eval_metrics_per_seq[f"{split}_kl_div"].append(
+            F.kl_div(
+                F.log_softmax(
+                    predicted_label, dim=1
+                ),  # input needs to be in log-probabilities
+                actual_label.float(),  # if target is not log, log_target param needs to be False (default)
+                reduction="none",
+            )
+        )
+
+    if "js_div" in metric_list:
+        js_div = JensenShannonDivergence(reduction="none").to(device)
+        eval_metrics_per_seq[f"{split}_js_div"].append(
+            js_div(predicted_label, actual_label)
+        )
+
+    # TODO add more evaluation metrics
+
+    return eval_metrics_per_seq
+
+
+def global_classification_eval_metrices(
+    predicted_label: torch.Tensor,
+    actual_label: torch.Tensor,
+    global_eval_metrics: dict,
+    metric_list: Iterable,
+    split: str = "test",
+    classification_threshold: float = 0.0,
+) -> dict:
+    """global confusion matrix scores
+
+    This method is called once per dataset. For each score, a single metric value per class (here CS) is returned.
+    Except for MCC, which returns a single value across the CSs.
+
+    Args:
+        predicted_label (torch.Tensor): whole dataset of predicted labels, shape: (batchsize, label vector size).
+        actual_label (torch.Tensor): whole dataset of actual labels, shape: (batchsize, label vector size).
+        global_eval_metrics (dict): dict where metric values are added to per key.
+        metric_list (Iterable): list of metrics to apply, e.g. ['accuracy', 'precision', 'recall', 'specificity', 'f1', 'mcc'].
+        split (str, optional): data split this method is applied on. Term is added to the global_eval_metrics dict keys. Defaults to "test".
+        classification_threshold (float, optional): Threshold used to split gradual values into 2 categories of true & false labels. Defaults to 0.0.
+
+    Returns:
+        dict (global_eval_metrics): dictionary, per score 1 vector of single metric value per class (here CS)
+
+    Author:
+        Ayla Schröder
+    """
+
+    pred_label_category = (predicted_label > classification_threshold).int()
+    actual_label_category = (actual_label > classification_threshold).int()
+    num_classes = predicted_label.shape[1]
+
+    if "accuracy" in metric_list:
+        accuracy = MulticlassAccuracy(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_accuracy"] += accuracy(
+            pred_label_category, actual_label_category
+        )
+
+    if "precision" in metric_list:
+        precision = MulticlassPrecision(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_precision"] += precision(
+            pred_label_category, actual_label_category
+        )
+
+    if "recall" in metric_list:
+        recall = MulticlassRecall(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_recall"] += recall(
+            pred_label_category, actual_label_category
+        )
+
+    if "specificity" in metric_list:
+        specificity = MulticlassSpecificity(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_specificity"] += specificity(
+            pred_label_category, actual_label_category
+        )
+
+    if "f1" in metric_list:
+        f1 = MulticlassF1Score(num_classes=num_classes, average=None)
+        global_eval_metrics[f"{split}_f1"] += f1(
+            pred_label_category, actual_label_category
+        )
+
+    if "mcc" in metric_list:
+        # ballanced, binary classification
+        mcc = MulticlassMatthewsCorrCoef(num_classes=num_classes)
+        global_eval_metrics[f"{split}_mcc"] += mcc(
+            pred_label_category, actual_label_category
+        )
+
+    return global_eval_metrics
