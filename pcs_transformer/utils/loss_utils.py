@@ -138,15 +138,15 @@ def calc_loss(
         filtered_losses = loss[loss <= upper]
         print(
             "mean loss",
-            mean_loss,
+            mean_loss.item(),
             "std_loss",
-            std_loss,
+            std_loss.item(),
             "n_loss",
             n_loss,
             "margin_loss",
-            margin_loss,
+            margin_loss.item(),
             "upper",
-            upper,
+            upper.item(),
             "\nafter filtering",
             filtered_losses.shape,
         )
