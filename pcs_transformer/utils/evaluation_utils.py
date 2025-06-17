@@ -18,14 +18,15 @@ from torchmetrics.classification import (
 from torchmetrics.regression import JensenShannonDivergence, PearsonCorrCoef
 
 
+# dlomix' adjusted_mean_squared_error & adjusted_mean_absolute_error don't allow calculation per sequence
+# the 2 methods below are more efficient re-implementations of these 2 metrics - no reduction is applied
+# TODO integrate reduction parameter
 def masked_mean_squared_error(
     predicted_label: torch.Tensor, actual_label: torch.Tensor
 ) -> torch.Tensor:
-    """efficient re-implementation of dlomix' adjusted_mean_squared_error, but batch-wise
+    """more efficient re-implementation of dlomix' adjusted_mean_squared_error, but per sequence (no reduction)
 
-    For two vectors, discard those components that
-    are 0 in both vectors and compute the mean
-    squared error for the adjusted vector.
+    For two vectors, compute the squared errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
 
     Args:
         predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
@@ -58,13 +59,12 @@ def masked_mean_squared_error(
 def masked_mean_absolute_error(
     predicted_label: torch.Tensor, actual_label: torch.Tensor
 ) -> torch.Tensor:
-    """efficient re-implementation of dlomix' adjusted_mean_absolute_error, but batch-wise
+    """more efficient re-implementation of dlomix' adjusted_mean_absolute_error, but per sequence (no reduction)
 
-    For two vectors, discard those components that
-    are 0 in both vectors and compute the mean
-    absolute error for the adjusted vector.
+    For two vectors, compute the absolute errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
 
-    predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
+    Args:
+        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
         actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
 
     Returns:
@@ -166,14 +166,14 @@ def apply_eval_metrics_batchwise(
             .item()
         )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
 
-    # dlomix' adjusted_mean_squared_error & adjusted_mean_absolute_error are for a single sequence
-    # the 2 methods below are efficient batch-wise re-implementations of these 2 metrics
     if "masked_mse" in metric_list:
+        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
         eval_metrics_per_batch[f"{split}_masked_mse"] += (
             masked_mean_squared_error(predicted_label, actual_label).mean().item()
         )
 
     if "masked_mae" in metric_list:
+        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
         eval_metrics_per_batch[f"{split}_masked_mae"] += (
             masked_mean_absolute_error(predicted_label, actual_label).mean().item()
         )
@@ -332,7 +332,25 @@ def global_classification_eval_metrices(
     split: str = "test",
     classification_threshold: float = 0.0,
 ) -> dict:
-    # confusion matrix scores: each (except MCC) returns a single metric value per class (here CS)
+    """global confusion matrix scores
+
+    This method is called once per dataset. For each score, a single metric value per class (here CS) is returned.
+    Except for MCC, which returns a single value across the CSs.
+
+    Args:
+        predicted_label (torch.Tensor): whole dataset of predicted labels, shape: (batchsize, label vector size).
+        actual_label (torch.Tensor): whole dataset of actual labels, shape: (batchsize, label vector size).
+        global_eval_metrics (dict): dict where metric values are added to per key.
+        metric_list (Iterable): list of metrics to apply, e.g. ['accuracy', 'precision', 'recall', 'specificity', 'f1', 'mcc'].
+        split (str, optional): data split this method is applied on. Term is added to the global_eval_metrics dict keys. Defaults to "test".
+        classification_threshold (float, optional): Threshold used to split gradual values into 2 categories of true & false labels. Defaults to 0.0.
+
+    Returns:
+        dict (global_eval_metrics): dictionary, per score 1 vector of single metric value per class (here CS)
+
+    Author:
+        Ayla Schröder
+    """
 
     pred_label_category = (predicted_label > classification_threshold).int()
     actual_label_category = (actual_label > classification_threshold).int()
