@@ -3,8 +3,11 @@
 Author: Ayla Schröder
 """
 
+from math import sqrt
+
 import torch
 import torch.nn as nn
+from scipy.stats import norm  # to get z-score
 
 
 def initialize_loss_criterion(
@@ -72,7 +75,10 @@ def initialize_loss_criterion(
 
 
 def calc_loss(
-    prediction: torch.Tensor, label: torch.Tensor, criterion: torch.nn.Module
+    prediction: torch.Tensor,
+    label: torch.Tensor,
+    criterion: torch.nn.Module,
+    loss_mean_wo_1perc_worst: bool = False,
 ) -> torch.Tensor:
     """calculate loss
 
@@ -82,6 +88,8 @@ def calc_loss(
         prediction (torch.Tensor): model prediction of shape (batch_size, nr_of_charge_states)
         label (torch.Tensor): true label
         criterion (torch.nn.Module): loss function
+        loss_mean_wo_1perc_worst (bool): if True, the 1% worst predictions are ignored in the loss calculation.
+            This also depends on the criterion being instantiated with reduction = "none".
 
     Returns:
         loss (torch.Tensor): calculated loss
@@ -107,4 +115,43 @@ def calc_loss(
 
     # TODO add custom loss functions
 
-    return loss
+    print("batch of losses before filtering", loss.shape)
+
+    # filter losses to 99% CI if loss_mean_wo_1perc_worst is True
+    if loss_mean_wo_1perc_worst:
+        # concept adopted from Chronologer paper (Deep learning from harmonized peptide libraries enables retention time prediction of diverse post translational modifications Damien Beau Wilburn,1,2,3 Ariana E. Shannon,1,2,3 Vic Spicer,4 Alicia L. Richards,5,6,7 Darien Yeung,4,8 Danielle L. Swaney,5,6,7 Oleg V. Krokhin,4 and Brian C. Searle)
+        # get a one-sided 99% confidence interval of loss distribution (assuming a normal distribution)
+        alpha = 0.01  # 1 - confidence_level
+        z_score_loss = norm.ppf(1 - alpha)  # 1-sided, e.g., 2.326 for 99%
+
+        mean_loss = torch.mean(loss)
+        std_loss = torch.std(loss, unbiased=True)  # unbiased=True uses n-1
+        n_loss = loss.numel()
+
+        # Margin of error
+        margin_loss = z_score_loss * (std_loss / sqrt(n_loss))
+
+        # one-sided Confidence interval - only upper bound (bad losses)
+        upper = mean_loss + margin_loss
+
+        # remove stuff bigger/worse than 99% confidence interval & calc mean on filtered losses
+        filtered_losses = loss[loss <= upper]
+        print(
+            "mean loss",
+            mean_loss,
+            "std_loss",
+            std_loss,
+            "n_loss",
+            n_loss,
+            "margin_loss",
+            margin_loss,
+            "upper",
+            upper,
+            "\nafter filtering",
+            filtered_losses.shape,
+        )
+
+        return filtered_losses.mean()
+
+    else:
+        return loss
