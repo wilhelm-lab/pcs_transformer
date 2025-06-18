@@ -9,8 +9,8 @@
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=35GB              # job using combi of 3rd 9th & 10th dataset has Maximum resident set size (kbytes): 888196 = 0,9 GB | job using PROSPECT MS2 data has Maximum resident set size (kbytes): 19517300 = 19,6 GB
-#SBATCH --partition=shared-cpu   # shared-cpu   # the CPU queue  # shared-gpu
-#   #SBATCH --gpus=1
+#SBATCH --partition=shared-gpu   # shared-cpu   # the CPU queue  # shared-gpu
+#SBATCH --gpus=1
 
 
 # ================ SETUP ================ #
@@ -26,7 +26,7 @@ module load graphviz/12.2.1
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
 MODELNAME="cm-meta"     # TODO change this if needed!
-PROJECTNAME="top10"   # "top10"  "test_project2"   # TODO change this if needed
+PROJECTNAME="top10"   # "top10"  "test_project"   # TODO change this if needed
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -64,9 +64,9 @@ data:
     #val_ratio: 0.2   # dataset class splits data randomly into train & val (no test!)
 
     # these variables are used to feed in separate datasets for train & val & test
-    data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_train.parquet"
-    val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_val.parquet"
-    test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_test.parquet"
+    data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_no761_train.parquet"
+    val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_no761_val.parquet"
+    test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/top10/repo_csd_combi_no761_test.parquet"
 
     data_format: "parquet"
     sequence_column: "proforma"
@@ -101,10 +101,11 @@ training:
     number_of_epochs: 100          # usually ~ 100, at least 20 for PCS
     log_freq: 10                 # wandb logging frequency
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_mult", other options: "pre_transf_concat" or None
-    metric_list: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse"]   # None or list with: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse"]
+    metric_list: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse", "masked_mse", "masked_mae", "pcc", "kl_div"]   # None or list with: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse", "masked_mse", "masked_mae", "pcc", "kl_div"] # , "js_div" still needs some fixing
+    loss_mean_wo_1perc_worst: True   # default is False; drop 1% of the worst predictions before backpropagation, to avoid outliers having too much influence on the model
 
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
-    early_stopper_patience: 10
+    early_stopper_patience: 20
     early_stopper_min_delta: 0.0001   # min_delta: how much bigger validation loss must be than previous validation loss value to enter stopping-phase
 
     lr_scheduler: "ReduceLROnPlateau"   # options: "ReduceLROnPlateau", "CyclicLR"

@@ -201,7 +201,7 @@ def apply_eval_metrics_batchwise(
         ).item()
 
     if "js_div" in metric_list:
-        # TODO fix
+        # TODO fix, only returns NaN
         js_div = JensenShannonDivergence(reduction="mean").to(device)
         eval_metrics_per_batch[f"{split}_js_div"] += js_div(
             predicted_label, actual_label
@@ -302,18 +302,22 @@ def apply_eval_metrics_per_seq(
         )
 
     if "kl_div" in metric_list:
-        # both need to be probability distr.
+        # both need to be probability distr.; calc. mean across CSs per seq.
         eval_metrics_per_seq[f"{split}_kl_div"].append(
-            F.kl_div(
-                F.log_softmax(
-                    predicted_label, dim=1
-                ),  # input needs to be in log-probabilities
-                actual_label.float(),  # if target is not log, log_target param needs to be False (default)
-                reduction="none",
+            torch.mean(
+                F.kl_div(
+                    F.log_softmax(
+                        predicted_label, dim=1
+                    ),  # input needs to be in log-probabilities
+                    actual_label.float(),  # if target is not log, log_target param needs to be False (default)
+                    reduction="none",
+                ),
+                dim=1,
             )
         )
 
     if "js_div" in metric_list:
+        # TODO fix, only returns NaN
         js_div = JensenShannonDivergence(reduction="none").to(device)
         eval_metrics_per_seq[f"{split}_js_div"].append(
             js_div(predicted_label, actual_label)

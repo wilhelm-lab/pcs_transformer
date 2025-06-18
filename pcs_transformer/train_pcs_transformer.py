@@ -370,7 +370,9 @@ def train_val_test_pipeline(hyperparameters):
             model_flavour=config.model["model_flavour"],
         )
 
-        try:
+        if "test_data_source" not in config.data:
+            print("no test split data available - skipping testing step")
+        else:
             test_predictions_n_eval_per_seq = test_model_n_report(
                 pcs_transformer_encoder=pcs_transformer_encoder,
                 hugg_dataset=data,
@@ -411,9 +413,6 @@ def train_val_test_pipeline(hyperparameters):
             #     model_flavour=config.model["model_flavour"],
             #     test_predictions_df=test_predictions_df,
             # )
-
-        except ValueError as e:
-            print("no test split available")
 
         wandb.finish()
         if wandb.run is not None:
