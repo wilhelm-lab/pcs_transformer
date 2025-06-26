@@ -88,7 +88,7 @@ def calc_loss(
         label (torch.Tensor): true label
         criterion (torch.nn.Module): loss function
         loss_mean_wo_1perc_worst (bool): if True, the 1% worst predictions are ignored in the loss calculation.
-            This also depends on the criterion being instantiated with reduction = "none".
+            This requires the criterion being instantiated with reduction = "none". Defaults to False.
 
     Returns:
         loss (torch.Tensor): calculated loss

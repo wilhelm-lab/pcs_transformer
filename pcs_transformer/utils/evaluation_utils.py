@@ -8,6 +8,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torchmetrics.classification import (
+    BinaryMatthewsCorrCoef,
     MultilabelAccuracy,
     MultilabelF1Score,
     MultilabelMatthewsCorrCoef,
@@ -356,9 +357,17 @@ def global_classification_eval_metrices(
         Ayla Schröder
     """
 
+    # convert to binary tensors
     pred_label_category = (predicted_label > classification_threshold).int()
     actual_label_category = (actual_label > classification_threshold).int()
     num_classes = predicted_label.shape[1]
+
+    # if "confusion_matrix" in metric_list:
+    #     conf_matrix = MultilabelConfusionMatrix(num_labels=num_classes)
+    #     global_eval_metrics[f"{split}_confusion_matrix"] += conf_matrix(
+    #         pred_label_category, actual_label_category
+    #     )
+    #     conf_matrix.plot() # needs to happen outside
 
     if "accuracy" in metric_list:
         accuracy = MultilabelAccuracy(num_labels=num_classes, average=None)
@@ -393,8 +402,17 @@ def global_classification_eval_metrices(
     if "mcc" in metric_list:
         # ballanced, binary classification
         mcc = MultilabelMatthewsCorrCoef(num_labels=num_classes)
-        global_eval_metrics[f"{split}_mcc"] += mcc(
+        global_eval_metrics[f"{split}_mcc_agg"] += mcc(
             pred_label_category, actual_label_category
         )
+        # in addition calc. mcc per CS, collect in one tensor
+        cs_wise_mcc = torch.empty(num_classes)
+        for cs in range(num_classes):
+            b_mcc = BinaryMatthewsCorrCoef()
+            cs_wise_mcc[cs] = b_mcc(
+                pred_label_category[:, cs], actual_label_category[:, cs]
+            )
+
+        global_eval_metrics[f"{split}_mcc"] = cs_wise_mcc
 
     return global_eval_metrics
