@@ -50,7 +50,7 @@ def train_n_validate(
     log_freq,
     meta_integration_way,
     metric_list,
-    loss_mean_wo_1perc_worst,
+    loss_percentile_excl_from_mean,
     early_stopper_patience,
     early_stopper_min_delta,
     lr_scheduler,
@@ -134,7 +134,10 @@ def train_n_validate(
             )
             # collect mean training loss per batch
             train_loss = calc_loss(
-                charge_prediction, train_label, criterion, loss_mean_wo_1perc_worst
+                charge_prediction,
+                train_label,
+                criterion,
+                loss_percentile_excl_from_mean,
             )
             eval_metrics_per_batch["train_loss"] += train_loss.item()
 
@@ -196,7 +199,7 @@ def train_n_validate(
                 )
                 # collect mean validation loss per batch
                 eval_metrics_per_batch["val_loss"] += calc_loss(
-                    val_prediction, val_label, criterion, loss_mean_wo_1perc_worst
+                    val_prediction, val_label, criterion, loss_percentile_excl_from_mean
                 ).item()
 
                 # calc & collect more eval metrics per batch
@@ -307,16 +310,16 @@ def train_val_test_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        if config.training["loss_mean_wo_1perc_worst"]:
+        if config.training["loss_percentile_excl_from_mean"] is not None:
             print(
-                "Loss criterion for training & validation will be initialized with reduction='none' to ignore the 1% worst predictions in the mean loss calculation per batch."
+                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.training['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
             )
         criterion = initialize_loss_criterion(
             loss_name=config.training["loss_method"]
             if "loss_method" in config.training.keys()
             else None,
             loss_reduction="none"
-            if config.training["loss_mean_wo_1perc_worst"]
+            if config.training["loss_percentile_excl_from_mean"]
             else "mean",  # for training & validation, mean per batch
             model_flavour=config.model["model_flavour"],
         )

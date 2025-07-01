@@ -74,10 +74,15 @@ def test_model_n_report(
             )
             test_predictions_vector.append(test_charge_prediction)
 
-            # loss - 1 value per sequence; always return the WHOLE loss distribution (no better 99% quantile filtering)
-            # (default for param loss_mean_wo_1perc_worst is False)
+            # loss: 1 value per sequence; always return the WHOLE loss distribution (no better 99% quantile filtering o.ä.)
+            # (default for param loss_percentile_excl_from_mean is None)
             eval_metrics_per_seq["test_loss"].append(
-                calc_loss(test_charge_prediction, test_label, criterion)
+                calc_loss(
+                    test_charge_prediction,
+                    test_label,
+                    criterion,
+                    loss_percentile_excl_from_mean=None,
+                )
             )
 
             # calculate eval metrics per sequence
