@@ -50,6 +50,7 @@ def train_n_validate(
     log_freq,
     meta_integration_way,
     metric_list,
+    loss_percentile_excl_from_mean,
     early_stopper_patience,
     early_stopper_min_delta,
     lr_scheduler,
@@ -132,7 +133,12 @@ def train_n_validate(
                 meta_integration_way=meta_integration_way,
             )
             # collect mean training loss per batch
-            train_loss = calc_loss(charge_prediction, train_label, criterion)
+            train_loss = calc_loss(
+                charge_prediction,
+                train_label,
+                criterion,
+                loss_percentile_excl_from_mean,
+            )
             eval_metrics_per_batch["train_loss"] += train_loss.item()
 
             # backpropagation on the loss
@@ -140,8 +146,8 @@ def train_n_validate(
             # a tensor of matching type & shape to loss Q, that represents the gradient of the differentiated function w.r.t. self, i.e. dQ/dQ=1
             # https://pytorch.org/tutorials/beginner/blitz/autograd_tutorial.html#gradients
             train_loss.backward(
-                torch.ones_like(train_loss)
-            )  # tensor of the same shape, filled with 1s
+                torch.ones_like(train_loss)  # tensor of the same shape, filled with 1s
+            )
 
             # update the optimizer (gradient descent)
             optimizer.step()
@@ -193,7 +199,7 @@ def train_n_validate(
                 )
                 # collect mean validation loss per batch
                 eval_metrics_per_batch["val_loss"] += calc_loss(
-                    val_prediction, val_label, criterion
+                    val_prediction, val_label, criterion, loss_percentile_excl_from_mean
                 ).item()
 
                 # calc & collect more eval metrics per batch
@@ -304,12 +310,17 @@ def train_val_test_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        # TODO this method needs to be expanded for more custom losses
+        if config.training["loss_percentile_excl_from_mean"] is not None:
+            print(
+                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.training['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
+            )
         criterion = initialize_loss_criterion(
             loss_name=config.training["loss_method"]
             if "loss_method" in config.training.keys()
             else None,
-            loss_reduction="mean",  # for training & validation, mean per batch
+            loss_reduction="none"
+            if config.training["loss_percentile_excl_from_mean"]
+            else "mean",  # for training & validation, mean per batch
             model_flavour=config.model["model_flavour"],
         )
 
@@ -362,7 +373,9 @@ def train_val_test_pipeline(hyperparameters):
             model_flavour=config.model["model_flavour"],
         )
 
-        try:
+        if "test_data_source" not in config.data:
+            print("no test split data available - skipping testing step")
+        else:
             test_predictions_n_eval_per_seq = test_model_n_report(
                 pcs_transformer_encoder=pcs_transformer_encoder,
                 hugg_dataset=data,
@@ -403,9 +416,6 @@ def train_val_test_pipeline(hyperparameters):
             #     model_flavour=config.model["model_flavour"],
             #     test_predictions_df=test_predictions_df,
             # )
-
-        except ValueError as e:
-            print("no test split available")
 
         wandb.finish()
         if wandb.run is not None:

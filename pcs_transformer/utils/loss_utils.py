@@ -3,8 +3,10 @@
 Author: Ayla Schröder
 """
 
+
 import torch
 import torch.nn as nn
+from scipy.stats import norm  # to get z-score
 
 
 def initialize_loss_criterion(
@@ -72,7 +74,10 @@ def initialize_loss_criterion(
 
 
 def calc_loss(
-    prediction: torch.Tensor, label: torch.Tensor, criterion: torch.nn.Module
+    prediction: torch.Tensor,
+    label: torch.Tensor,
+    criterion: torch.nn.Module,
+    loss_percentile_excl_from_mean: float = None,
 ) -> torch.Tensor:
     """calculate loss
 
@@ -82,6 +87,8 @@ def calc_loss(
         prediction (torch.Tensor): model prediction of shape (batch_size, nr_of_charge_states)
         label (torch.Tensor): true label
         criterion (torch.nn.Module): loss function
+        loss_percentile_excl_from_mean (float): percentile of the worst predictions, which are to be ignored in the loss calculation.
+            This requires the criterion being instantiated with reduction = "none". Defaults to None.
 
     Returns:
         loss (torch.Tensor): calculated loss
@@ -107,4 +114,17 @@ def calc_loss(
 
     # TODO add custom loss functions
 
-    return loss
+    # filter losses to exclude worst percentile (loss_percentile_excl_from_mean)
+    if loss_percentile_excl_from_mean is not None:
+        if criterion.reduction != "none":
+            raise ValueError(
+                "loss_percentile_excl_from_mean != None requires the loss criterion to be instantiated with reduction='none'."
+            )
+        upper = torch.quantile(loss, 1 - loss_percentile_excl_from_mean)
+
+        # remove stuff bigger/worse than loss_percentile_excl_from_mean percentile & calc mean on filtered losses
+        filtered_losses = loss[loss <= upper]
+        return filtered_losses.mean()
+
+    else:
+        return loss
