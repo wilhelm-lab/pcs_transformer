@@ -39,7 +39,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         num_transformer_layers: int = 6,
         model_flavour: str = "relative",
         model_features: Iterable = None,
-        metadata_is_scalar: Iterable = None,
+        scalar_meta_features_count: int = None,
+        categorical_meta_feat_nr_cat: Iterable = None,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -57,9 +58,11 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
             model_features (Iterable, optional): List of metadata feature names. Defaults to None.
             metadata_is_scalar (Iterable, optional): List of booleans, indicating for each metadata feature if it is scalar (True) or categorical (False). Defaults to None.
+            nr_metadata_categories (Iterable, optional): List of integers, indicating the number of categories for each categorical metadata feature. Defaults to None.
 
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
+            ValueError: If nr_metadata_categories is not provided when metadata_is_scalar contains False values (categorical metadata features).
             ValueError: If an invalid model_flavour is provided.
 
         Author: Ayla Schröder
@@ -78,11 +81,18 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.num_charges = num_charges
         self.model_flavour = model_flavour
         self.metadata_feature_names = model_features
-        if self.metadata_feature_names:
+        if self.metadata_feature_names:  # not None
             self.number_of_metadata_cols = len(self.metadata_feature_names)
-        self.metadata_is_scalar = metadata_is_scalar
+            if (scalar_meta_features_count is None) and (
+                categorical_meta_feat_nr_cat is None
+            ):
+                raise ValueError(
+                    "either scalar_meta_features_count or categorical_meta_feat_nr_cat (or both) must be provided if model_features (==metadata_feature_names) are provided"
+                )
+            self.scalar_meta_features_count = scalar_meta_features_count
+            self.categorical_meta_feat_nr_cat = categorical_meta_feat_nr_cat
 
-        # embedding & positional encoding
+        # embedding & positional encoding of sequence input
         self.encoder_embedding = nn.Embedding(
             num_embeddings=self.embeddings_count,
             embedding_dim=self.embedding_output_dim,
@@ -115,33 +125,38 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # in both cases the output shapes are (batch_size, embedding_output_dim)
         # all metadata features are concatenated, passed through a Linear layer, then a relu Activation, another linear layer and are then
         # unsqueezed to shape (batch_size, 1, embedding_output_dim) to fit the sequence embedding output for concatenation (along seq. dimension)
-
-        self.metadata_categorical_embedding_layers = None
-        self.metadata_scalar_sinusoidal_encoding_layers = None
-        self.combined_metadata_embedding = None
-
         if self.metadata_feature_names:
-            if not self.metadata_sec_dim_shapes:
-                raise ValueError(
-                    "metadata_feature_dimensions must be provided if model_features (==metadata_feature_names) are provided"
-                )
-            # each metadata feature gets a Dense layer for encoding (required for those features that are not numerical)
-            # --> do it for all, cause can't differentiate at that point
-            # it DOES NOT work to initialize the linear layer just with in_features=1. this value MUST be the actual dimension, that will be transfomed to out_features :/
-            # --> so we can't use the same layer definition for all metadata features (the 1D, which could be un-squeezed to 2D and the already initially 2D ones),
-            # instead we need to differentiate by current shape
-            self.metadata_embedding_layers = nn.ModuleList(
+            self.metadata_categorical_embedding_layers = nn.ModuleList(
                 [
-                    nn.Linear(
-                        in_features=dim_shape, out_features=self.embedding_output_dim
+                    nn.Embedding(
+                        num_embeddings=categorical_meta_feat_nr_cat[i],
+                        embedding_dim=self.embedding_output_dim,
                     )
-                    for dim_shape in self.metadata_sec_dim_shapes
+                    for i in range(self.categorical_meta_feat_nr_cat)
                 ]
             )
-            # after concatenation along embedding dimension (done in forward), pass through a linear layer
-            self.combined_metadata_embedding = nn.Linear(
-                in_features=self.embedding_output_dim
-                * len(self.metadata_sec_dim_shapes),
+            self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
+                [
+                    FloatEncoder(
+                        d_model=self.embedding_output_dim,
+                        # min_wavelength=,  # TODO find proper values
+                        # max_wavelength=,
+                        learnable_wavelengths=False,  # this is the default
+                    )
+                    for j in range(self.scalar_meta_features_count)
+                ]
+            )
+            self.combined_metadata_embedding = None  # result of concatenating the metadata features along the embedding dimension
+
+            self.combined_metadata_linear1 = nn.Linear(
+                in_features=len(self.metadata_feature_names)
+                * self.embedding_output_dim,
+                out_features=2
+                * self.embedding_output_dim,  # don't go down to 64 right away
+            )
+            self.combined_metadata_activation = nn.ReLU()
+            self.combined_metadata_linear2 = nn.Linear(
+                in_features=2 * self.embedding_output_dim,
                 out_features=self.embedding_output_dim,
             )
             # TODO check if dropout helps here, Victor did it, Daniel not
@@ -203,6 +218,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         # "early" metadata integration before transformer encoder
         if self.metadata_feature_names:
+            # TODO adjust
+
             # embed each metadata feature in a Dense layer --> (batchsize, embedding dim)
             # differentiate between 1D & 2D metadata features (1D needs unsqueeze to broadcast metadata_vect to the embedding dimension (make it 2D))
             metadata_embeddings = [
