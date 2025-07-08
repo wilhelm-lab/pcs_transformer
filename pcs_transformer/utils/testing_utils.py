@@ -10,7 +10,7 @@ import torch
 
 from .evaluation_utils import apply_eval_metrics_per_seq
 from .loss_utils import calc_loss
-from .training_utils import metadata_vector_collector
+from .training_utils import metadata_tensor_collector
 
 
 def test_model_n_report(
@@ -63,13 +63,16 @@ def test_model_n_report(
             )
 
             # extract the metadata tensors from batch via names in metadata_col_list
-            test_metadata_vectors, _ = metadata_vector_collector(
-                batch, meta_feature_names, device
-            )
+            (
+                test_scalar_metadata_tensors,
+                test_categorical_metadata_tensors,
+                _,
+            ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
             test_charge_prediction = pcs_transformer_encoder(
                 src=test_seq,
-                list_of_meta_tensors=test_metadata_vectors,
+                list_of_scalar_meta_tensors=test_scalar_metadata_tensors,
+                list_of_categorical_meta_tensors=test_categorical_metadata_tensors,
                 meta_integration_way=meta_integration_way,
             )
             test_predictions_vector.append(test_charge_prediction)
