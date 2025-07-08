@@ -9,6 +9,9 @@ from typing import Iterable
 
 import torch
 import torch.nn as nn
+from depthcharge.encoders import (
+    FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
+)
 
 from ..layers.positional_encoding import PositionalEncoding
 
@@ -36,7 +39,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         num_transformer_layers: int = 6,
         model_flavour: str = "relative",
         model_features: Iterable = None,
-        metadata_sec_dim_shapes: Iterable = None,
+        metadata_is_scalar: Iterable = None,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -53,10 +56,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             num_transformer_layers (int): Number of Transformer layers. Defaults to 6.
             model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
             model_features (Iterable, optional): List of metadata feature names. Defaults to None.
-            metadata_sec_dim_shapes (Iterable, optional): List of shapes for the metadata features. Defaults to None.
+            metadata_is_scalar (Iterable, optional): List of booleans, indicating for each metadata feature if it is scalar (True) or categorical (False). Defaults to None.
 
         Raises:
-            ValueError: If metadata_feature_dimensions is not provided when model_features is provided.
+            ValueError: If metadata_is_scalar is not provided when model_features is provided.
             ValueError: If an invalid model_flavour is provided.
 
         Author: Ayla Schröder
@@ -77,7 +80,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.metadata_feature_names = model_features
         if self.metadata_feature_names:
             self.number_of_metadata_cols = len(self.metadata_feature_names)
-        self.metadata_sec_dim_shapes = metadata_sec_dim_shapes
+        self.metadata_is_scalar = metadata_is_scalar
 
         # embedding & positional encoding
         self.encoder_embedding = nn.Embedding(
@@ -106,8 +109,15 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             ]
         )
 
-        # integrate metadata
-        self.metadata_embedding_layers = None
+        # integrate metadata - differentiate scalar metadata features and categorical metadata features. Both are 1D, of shape (batch size).
+        # scalar metadata features are in a range of [0, 1] and and will be passed through a fourier/sinusoidal function
+        # categorical metadata features are k-hot encoded and will be passed through an nn.Embedding layer
+        # in both cases the output shapes are (batch_size, embedding_output_dim)
+        # all metadata features are concatenated, passed through a Linear layer, then a relu Activation, another linear layer and are then
+        # unsqueezed to shape (batch_size, 1, embedding_output_dim) to fit the sequence embedding output for concatenation (along seq. dimension)
+
+        self.metadata_categorical_embedding_layers = None
+        self.metadata_scalar_sinusoidal_encoding_layers = None
         self.combined_metadata_embedding = None
 
         if self.metadata_feature_names:
