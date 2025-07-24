@@ -310,12 +310,18 @@ def train_val_test_pipeline(hyperparameters):
                 tmp_batch[config.data["sequence_column"]].to(
                     device
                 ),  # first input to model forward call: 1 batch of encoded seq.
+                # second  & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
                 tmp_train_scalar_metadata_vectors,
-                tmp_train_categorical_metadata_vectors,  # second  & third input to model forward call: lists of scalar & categorical 1D metadata features
+                tmp_train_categorical_metadata_vectors,
                 config.training[
                     "meta_integration_way"
                 ],  # last parameter to model forward call: how to integrate metadata
             ]
+
+        print(
+            "packed into tmp_input_data list:",
+            tmp_input_data,
+        )
 
         model_summary_n_graph(
             pcs_transformer_encoder,

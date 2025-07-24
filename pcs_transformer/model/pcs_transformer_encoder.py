@@ -9,11 +9,15 @@ from typing import Iterable
 
 import torch
 import torch.nn as nn
-from depthcharge.encoders import (
-    FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
-)
 
 from ..layers.positional_encoding import PositionalEncoding
+from ..layers.sinusoidal_feature_encoding import (
+    SinusoidalFeatureEncoding as FloatEncoder,
+)
+
+# from depthcharge.encoders import (
+#     FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
+# )
 
 
 class PrecursorChargeStateTransformerEncoder(nn.Module):
@@ -131,7 +135,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                         num_embeddings=categorical_meta_feat_nr_cat[i],
                         embedding_dim=self.embedding_output_dim,
                     )
-                    for i in range(self.categorical_meta_feat_nr_cat)
+                    for i in range(len(self.categorical_meta_feat_nr_cat))
                 ]
             )
             self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
@@ -142,7 +146,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                         # max_wavelength=,
                         learnable_wavelengths=False,  # this is the default
                     )
-                    for j in range(self.scalar_meta_features_count)
+                    for j in range(self.scalar_meta_features_count + 1)
                 ]
             )
             self.combined_metadata_embedding = None  # result of concatenating the metadata features along the embedding dimension
@@ -224,17 +228,20 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 )
             ]
             scalar_meta_embeddings = [
-                meta_layer(metadata_vect)
+                meta_layer(
+                    metadata_vect.unsqueeze(1)
+                )  # needs a tensor of shape (batch_size, n_float)
                 for meta_layer, metadata_vect in zip(
                     self.metadata_scalar_sinusoidal_encoding_layers,
                     list_of_scalar_meta_tensors,
                 )
             ]
-
+            # combine both types of embedding in 1 list
             all_meta_embeddings = categorical_meta_embeddings + scalar_meta_embeddings
-            # concatenate the metadata features along the embedding dimension
+            # concatenate all the metadata features along the embedding dimension
             meta_concat = torch.cat(all_meta_embeddings, dim=-1)
             # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding dim)
+            # this lets the model learn how to use the metadata features & prevents overfitting
             meta_l1 = self.combined_metadata_linear1(meta_concat)
             meta_activation = self.combined_metadata_activation(meta_l1)
             meta_l2 = self.combined_metadata_linear2(meta_activation)

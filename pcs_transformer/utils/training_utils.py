@@ -91,9 +91,13 @@ def metadata_tensor_collector(
         if feature_name in batch:
             # differentiate scalar & categorical, .to(device) needs to be done for each elem. in list
             if feature_name.endswith("_scaled"):
-                scalar_metadata_tensors.append(batch[feature_name].to(device))
+                scalar_metadata_tensors.append(
+                    batch[feature_name].to(device, dtype=torch.float32)
+                )
             elif feature_name.endswith("_int_categ"):
-                categorical_metadata_tensors.append(batch[feature_name].to(device))
+                categorical_metadata_tensors.append(
+                    batch[feature_name].to(device, dtype=torch.int64)
+                )
                 categorical_metadata_nr_cat.append(
                     torch.unique(batch[feature_name]).numel()
                 )  # number of unique values == categories
@@ -126,16 +130,21 @@ def model_summary_n_graph(
 
     Args:
         model (torch.nn.Module): model to be summarized
-        tmp_input_data (Union[Iterable, torch.Tensor]): input data for the model, either a list of several tensor inputs or a single tensor
+        tmp_input_data (Union[Iterable, torch.Tensor]): input data for the forward() call of the model,
+            either a list of several inputs (src: torch.Tensor, list_of_scalar_meta_tensors: Iterable (of tensors) = None,
+            list_of_categorical_meta_tensors: Iterable (of tensors) = None, meta_integration_way: str = "pre_transf_concat")
+            in the metadata case, or a single tensor (src) if no metadata is used.
         OUTDIR (Path): output directory for the model architecture graph
 
     Author: Ayla Schröder
     """
 
-    # tabular summary of the model architecture & parameters, etc.
+    # tabular summary of the model architecture & parameters, etc. (torchinfo)
     summary(
         model=model,
-        input_data=tmp_input_data if len(tmp_input_data) < 2 else tmp_input_data[:-1],
+        input_data=tmp_input_data
+        if len(tmp_input_data) < 2
+        else tmp_input_data[:-1],  # need to remove last param (meta_integration_way)
         col_names=[
             "input_size",
             "output_size",
