@@ -11,9 +11,6 @@ import torch
 import torch.nn as nn
 
 from ..layers.positional_encoding import PositionalEncoding
-from ..layers.sinusoidal_feature_encoding import (
-    SinusoidalFeatureEncoding as FloatEncoder,
-)
 
 # from depthcharge.encoders import (
 #     FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
@@ -93,6 +90,12 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 )
             self.scalar_meta_features_count = scalar_meta_features_count
             self.categorical_meta_feat_nr_cat = categorical_meta_feat_nr_cat
+            print(
+                "# scalar metadata features",
+                self.scalar_meta_features_count,
+                "# categories of categorical metadata features",
+                self.categorical_meta_feat_nr_cat,
+            )
 
         # embedding & positional encoding of sequence input
         self.encoder_embedding = nn.Embedding(
@@ -140,13 +143,17 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             )
             self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
                 [
-                    FloatEncoder(
-                        d_model=self.embedding_output_dim,
-                        # min_wavelength=,  # TODO find proper values
-                        # max_wavelength=,
-                        learnable_wavelengths=False,  # this is the default
+                    # FloatEncoder(
+                    #     d_model=self.embedding_output_dim,
+                    #     # min_wavelength=,  # TODO find proper values
+                    #     # max_wavelength=,
+                    #     learnable_wavelengths=False,  # this is the default
+                    # )
+                    nn.Linear(
+                        in_features=1,
+                        out_features=self.embedding_output_dim,
                     )
-                    for j in range(self.scalar_meta_features_count + 1)
+                    for j in range(self.scalar_meta_features_count)
                 ]
             )
             self.combined_metadata_embedding = None  # result of concatenating the metadata features along the embedding dimension
@@ -216,6 +223,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         """
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
         x = self.positional_encoding(self.encoder_embedding(src))
+
+        print(len(list_of_scalar_meta_tensors), len(list_of_categorical_meta_tensors))
+        print(list_of_scalar_meta_tensors, list_of_categorical_meta_tensors)
 
         # "early" metadata integration before transformer encoder
         if self.metadata_feature_names:
