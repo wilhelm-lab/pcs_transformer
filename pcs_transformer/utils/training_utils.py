@@ -85,7 +85,6 @@ def metadata_tensor_collector(
 
     scalar_metadata_tensors = []
     categorical_metadata_tensors = []
-    categorical_metadata_nr_cat = []
 
     for feature_name in feature_name_list:
         if feature_name in batch:
@@ -98,9 +97,6 @@ def metadata_tensor_collector(
                 categorical_metadata_tensors.append(
                     batch[feature_name].to(device, dtype=torch.int64)
                 )
-                categorical_metadata_nr_cat.append(
-                    torch.unique(batch[feature_name]).numel()
-                )  # number of unique values == categories
             else:
                 raise ValueError(
                     f"Feature {feature_name} does not end with '_scaled' or '_int_categ', cannot determine metadata type"
@@ -113,13 +109,10 @@ def metadata_tensor_collector(
         scalar_metadata_tensors = None
     if not categorical_metadata_tensors:
         categorical_metadata_tensors = None
-    if not categorical_metadata_nr_cat:
-        categorical_metadata_nr_cat = None
 
     return (
         scalar_metadata_tensors,
         categorical_metadata_tensors,
-        categorical_metadata_nr_cat,
     )
 
 
@@ -142,9 +135,9 @@ def model_summary_n_graph(
     # tabular summary of the model architecture & parameters, etc. (torchinfo)
     summary(
         model=model,
-        input_data=tmp_input_data
-        if len(tmp_input_data) < 2
-        else tmp_input_data[:-1],  # need to remove last param (meta_integration_way)
+        input_data=[
+            x if x is not None else 0 for x in tmp_input_data
+        ],  # torchinfo can't deal with None values
         col_names=[
             "input_size",
             "output_size",

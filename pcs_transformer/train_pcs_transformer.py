@@ -48,7 +48,6 @@ def train_n_validate(
     criterion,
     number_of_epochs,
     log_freq,
-    meta_integration_way,
     metric_list,
     loss_percentile_excl_from_mean,
     early_stopper_patience,
@@ -123,7 +122,6 @@ def train_n_validate(
             (
                 train_scalar_metadata_tensors,
                 train_categorical_metadata_tensors,
-                _,
             ) = metadata_tensor_collector(batch, metadata_col_list, device)
 
             optimizer.zero_grad()  # zero gradients
@@ -133,7 +131,6 @@ def train_n_validate(
                 src=train_seq,
                 list_of_scalar_meta_tensors=train_scalar_metadata_tensors,
                 list_of_categorical_meta_tensors=train_categorical_metadata_tensors,
-                meta_integration_way=meta_integration_way,
             )
             # collect mean training loss per batch
             train_loss = calc_loss(
@@ -193,7 +190,6 @@ def train_n_validate(
                 (
                     val_scalar_metadata_tensors,
                     val_categorical_metadata_tensors,
-                    _,
                 ) = metadata_tensor_collector(val_batch, metadata_col_list, device)
 
                 # 2 D matrix batch size x charge vector size
@@ -201,7 +197,6 @@ def train_n_validate(
                     src=val_seq,
                     list_of_scalar_meta_tensors=val_scalar_metadata_tensors,
                     list_of_categorical_meta_tensors=val_categorical_metadata_tensors,
-                    meta_integration_way=meta_integration_way,
                 )
                 # collect mean validation loss per batch
                 eval_metrics_per_batch["val_loss"] += calc_loss(
@@ -284,24 +279,19 @@ def train_val_test_pipeline(hyperparameters):
         (
             tmp_train_scalar_metadata_vectors,
             tmp_train_categorical_metadata_vectors,
-            categorical_meta_nr_cat,
-        ) = metadata_tensor_collector(
-            tmp_batch, config.shared_of_data_n_model["model_features"], device
-        )
+        ) = metadata_tensor_collector(tmp_batch, config.data["model_features"], device)
 
         # initialize a transformer-encoder instance, includes embedding, positional encoding,
         # several encoder layers & meta data encoding
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
             **config.shared_of_data_n_model,
-            scalar_meta_features_count=len(tmp_train_scalar_metadata_vectors),
-            categorical_meta_feat_nr_cat=categorical_meta_nr_cat,
         )
         pcs_transformer_encoder.to(device)  # send the model to device
 
-        # print out model summary
+        # create model summary table & model graph
         # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
-        if config.shared_of_data_n_model["model_features"] is None:
+        if config.data["model_features"] is None:
             tmp_input_data = (
                 tmp_batch[config.data["sequence_column"]].to(device),
             )  # first input to model forward call: 1 batch of encoded seq.
@@ -310,18 +300,10 @@ def train_val_test_pipeline(hyperparameters):
                 tmp_batch[config.data["sequence_column"]].to(
                     device
                 ),  # first input to model forward call: 1 batch of encoded seq.
-                # second  & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+                # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
                 tmp_train_scalar_metadata_vectors,
                 tmp_train_categorical_metadata_vectors,
-                config.training[
-                    "meta_integration_way"
-                ],  # last parameter to model forward call: how to integrate metadata
             ]
-
-        print(
-            "packed into tmp_input_data list:",
-            tmp_input_data,
-        )
 
         model_summary_n_graph(
             pcs_transformer_encoder,
@@ -353,7 +335,7 @@ def train_val_test_pipeline(hyperparameters):
             data=data,  # this contains train & val dataloaders incl. metadata
             seq_col=config.data["sequence_column"],
             charge_col=config.data["label_column"],
-            metadata_col_list=config.shared_of_data_n_model["model_features"],
+            metadata_col_list=config.data["model_features"],
             optimizer=optimizer,
             criterion=criterion,
             **config.training,
@@ -400,8 +382,7 @@ def train_val_test_pipeline(hyperparameters):
                 criterion=criterion_test,
                 seq_column=config.data["sequence_column"],
                 label_column=config.data["label_column"],
-                meta_feature_names=config.shared_of_data_n_model["model_features"],
-                meta_integration_way=config.training["meta_integration_way"],
+                meta_feature_names=config.data["model_features"],
                 metric_list=config.training["metric_list"],
             )
             # log mean & median of all test metrics & loss
@@ -464,7 +445,8 @@ if __name__ == "__main__":
         print(
             "available GPU name", torch.cuda.get_device_name(0)
         )  # Should return the name of the GPU
-    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    # device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    device = "cpu"
     print(f"device used for this run: {device}")
 
     # tracking
@@ -487,8 +469,8 @@ if __name__ == "__main__":
     # the following "general" params are added for later tracking & reconstruction purposes
     config["general"]["script_path"] = Path(__file__)
 
-    if config["shared_of_data_n_model"]["model_features"] == "None":
-        config["shared_of_data_n_model"]["model_features"] = None
+    if config["data"]["model_features"] == "None":
+        config["data"]["model_features"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":

@@ -39,9 +39,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         transformer_dropout: float = 0.1,
         num_transformer_layers: int = 6,
         model_flavour: str = "relative",
-        model_features: Iterable = None,
-        scalar_meta_features_count: int = None,
+        scalar_meta_features_count: int = 0,
         categorical_meta_feat_nr_cat: Iterable = None,
+        metadata_embedding_dim: int = 8,
+        meta_integration_way: str = "pre_transf_concat",
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -60,10 +61,13 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             model_features (Iterable, optional): List of metadata feature names. Defaults to None.
             scalar_meta_features_count (int, optional): number of scalar metadata features. Defaults to None.
             categorical_meta_feat_nr_cat (Iterable, optional): List of integers, indicating the number of categories for each categorical metadata feature. Defaults to None.
+            metadata_embedding_dim (int, optional): Dimension of the metadata embedding. Defaults to 8.
+            meta_integration_way (str, optional): way to integrate metadata, either by concatenating it to the end of the sequence along the embedding dimension or by multiplying it. Defaults to "pre_transf_concat". Alternative value is "pre_transf_mult".
 
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
             ValueError: If neither scalar_meta_features_count nor categorical_meta_feat_nr_cat is provided when model_features is provided.
+            ValueError: If meta_integration_way is not one of the predefined values ('pre_transf_mult', 'pre_transf_concat').
 
         Author: Ayla Schröder
         """
@@ -80,22 +84,39 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.num_transformer_layers = num_transformer_layers
         self.num_charges = num_charges
         self.model_flavour = model_flavour
-        self.metadata_feature_names = model_features
-        if self.metadata_feature_names:  # not None
-            if (scalar_meta_features_count is None) and (
-                categorical_meta_feat_nr_cat is None
-            ):
-                raise ValueError(
-                    "either scalar_meta_features_count or categorical_meta_feat_nr_cat (or both) must be provided if model_features (==metadata_feature_names) are provided"
-                )
+
+        self.total_metadata_features = scalar_meta_features_count
+
+        if (scalar_meta_features_count > 0) or (
+            categorical_meta_feat_nr_cat is not None
+        ):
+            self.total_metadata_features += (
+                len(categorical_meta_feat_nr_cat)
+                if categorical_meta_feat_nr_cat is not None
+                else 0
+            )
             self.scalar_meta_features_count = scalar_meta_features_count
             self.categorical_meta_feat_nr_cat = categorical_meta_feat_nr_cat
+            self.metadata_embedding_dim = metadata_embedding_dim
+            self.meta_integration_way = meta_integration_way
+            if self.meta_integration_way not in [
+                "pre_transf_mult",
+                "pre_transf_concat",
+            ]:
+                raise ValueError(
+                    f"the parameter meta_integration_way doesn't take the value '{meta_integration_way}'. Use 'pre_transf_mult' or 'pre_transf_concat'"
+                )
             print(
-                "# scalar metadata features",
+                "# scalar metadata features:",
                 self.scalar_meta_features_count,
-                "# categories of categorical metadata features",
+                "\n# categories of categorical metadata features:",
                 self.categorical_meta_feat_nr_cat,
+                "\nmetadata embedding dim:",
+                self.metadata_embedding_dim,
+                "\nmeta_integration_way:",
+                self.meta_integration_way,
             )
+        print("--> total # of metadata features:", self.total_metadata_features)
 
         # embedding & positional encoding of sequence input
         self.encoder_embedding = nn.Embedding(
@@ -127,46 +148,49 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # integrate metadata - differentiate scalar metadata features and categorical metadata features. Both are 1D, of shape (batch size).
         # scalar metadata features are in a range of [0, 1] and and will be passed to a fourier/sinusoidal encoding
         # categorical metadata features are k-hot encoded and will be passed through an nn.Embedding layer
-        # in both cases the output shapes are (batch_size, embedding_output_dim)
+        # in both cases the output shapes are (batch_size, metadata_embedding_dim)
         # all metadata features are concatenated, passed through a Linear layer, then a relu Activation, another linear layer and are then
-        # unsqueezed to shape (batch_size, 1, embedding_output_dim) to fit the sequence embedding output for concatenation (along seq. dimension)
-        if self.metadata_feature_names:
-            # TODO ggf. separate initial embedding size for metadata
-            self.metadata_categorical_embedding_layers = nn.ModuleList(
-                [
-                    nn.Embedding(
-                        num_embeddings=categorical_meta_feat_nr_cat[i],
-                        embedding_dim=self.embedding_output_dim,
-                    )
-                    for i in range(len(self.categorical_meta_feat_nr_cat))
-                ]
-            )
-            self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
-                [
-                    # FloatEncoder(
-                    #     d_model=self.embedding_output_dim,
-                    #     # min_wavelength=,  # TODO find proper values
-                    #     # max_wavelength=,
-                    #     learnable_wavelengths=False,  # this is the default
-                    # )
-                    nn.Linear(
-                        in_features=1,
-                        out_features=self.embedding_output_dim,
-                    )
-                    for j in range(self.scalar_meta_features_count)
-                ]
-            )
-            self.combined_metadata_embedding = None  # result of concatenating the metadata features along the embedding dimension
+        # unsqueezed to shape (batch_size, 1, metadata_embedding_dim) to fit the sequence embedding output for concatenation (along seq. dimension)
+        if self.total_metadata_features > 0:
+            if self.categorical_meta_feat_nr_cat is None:
+                self.metadata_categorical_embedding_layers = None
+            else:
+                self.metadata_categorical_embedding_layers = nn.ModuleList(
+                    [
+                        nn.Embedding(
+                            num_embeddings=categorical_meta_feat_nr_cat[i],
+                            embedding_dim=self.metadata_embedding_dim,
+                        )
+                        for i in range(len(self.categorical_meta_feat_nr_cat))
+                    ]
+                )
+
+            if self.scalar_meta_features_count > 0:
+                self.metadata_scalar_sinusoidal_encoding_layers = None
+            else:
+                self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
+                    [
+                        # FloatEncoder(
+                        #     d_model=self.metadata_embedding_dim,
+                        #     # min_wavelength=,  # TODO find proper values
+                        #     # max_wavelength=,
+                        #     learnable_wavelengths=False,  # this is the default
+                        # )
+                        nn.Linear(
+                            in_features=1,
+                            out_features=self.metadata_embedding_dim,
+                        )
+                        for j in range(self.scalar_meta_features_count)
+                    ]
+                )
 
             self.combined_metadata_linear1 = nn.Linear(
-                in_features=len(self.metadata_feature_names)
-                * self.embedding_output_dim,
-                out_features=2
-                * self.embedding_output_dim,  # don't go down to 64 right away
+                in_features=self.total_metadata_features * self.metadata_embedding_dim,
+                out_features=self.metadata_embedding_dim,  # don't go to 64 right away
             )
             self.combined_metadata_activation = nn.ReLU()
             self.combined_metadata_linear2 = nn.Linear(
-                in_features=2 * self.embedding_output_dim,
+                in_features=self.metadata_embedding_dim,
                 out_features=self.embedding_output_dim,
             )
             # TODO check if dropout helps here, Victor did it, Daniel not
@@ -206,7 +230,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         src: torch.Tensor,
         list_of_scalar_meta_tensors: Iterable = None,
         list_of_categorical_meta_tensors: Iterable = None,
-        meta_integration_way: str = "pre_transf_concat",
     ) -> torch.Tensor:
         """Forward pass of the model.
 
@@ -214,7 +237,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             src (torch.Tensor): input sequence of shape (batch_size, seq_length)
             list_of_scalar_meta_tensors (Iterable, optional): list of scalar metadata tensors. Defaults to None (no scalar metadata available).
             list_of_categorical_meta_tensors (Iterable, optional): list of categorical metadata tensors. Defaults to None (no categorical metadata available).
-            meta_integration_way (str, optional): way to integrate metadata. Defaults to "pre_transf_concat". Alternative value is "pre_transf_mult".
 
         Returns:
             torch.Tensor (csd_prediction): charge state distribution prediction vector of shape (batch_size, nr_of_charge_states)
@@ -224,50 +246,52 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
         x = self.positional_encoding(self.encoder_embedding(src))
 
-        print(len(list_of_scalar_meta_tensors), len(list_of_categorical_meta_tensors))
-        print(list_of_scalar_meta_tensors, list_of_categorical_meta_tensors)
-
         # "early" metadata integration before transformer encoder
-        if self.metadata_feature_names:
+        if self.total_metadata_features > 0:
             # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
-            categorical_meta_embeddings = [
-                meta_layer(metadata_vect)
-                for meta_layer, metadata_vect in zip(
-                    self.metadata_categorical_embedding_layers,
-                    list_of_categorical_meta_tensors,
-                )
-            ]
-            scalar_meta_embeddings = [
-                meta_layer(
-                    metadata_vect.unsqueeze(1)
-                )  # needs a tensor of shape (batch_size, n_float)
-                for meta_layer, metadata_vect in zip(
-                    self.metadata_scalar_sinusoidal_encoding_layers,
-                    list_of_scalar_meta_tensors,
-                )
-            ]
+            if self.categorical_meta_feat_nr_cat is not None:
+                categorical_meta_embeddings = [
+                    meta_layer(metadata_vect)
+                    for meta_layer, metadata_vect in zip(
+                        self.metadata_categorical_embedding_layers,
+                        list_of_categorical_meta_tensors,
+                    )
+                ]
+            else:
+                categorical_meta_embeddings = []
+
+            if self.scalar_meta_features_count > 0:
+                scalar_meta_embeddings = [
+                    meta_layer(
+                        metadata_vect.unsqueeze(1)
+                    )  # needs a tensor of shape (batch_size, n_float)
+                    for meta_layer, metadata_vect in zip(
+                        self.metadata_scalar_sinusoidal_encoding_layers,
+                        list_of_scalar_meta_tensors,
+                    )
+                ]
+            else:
+                scalar_meta_embeddings = []
+
             # combine both types of embedding in 1 list
             all_meta_embeddings = categorical_meta_embeddings + scalar_meta_embeddings
             # concatenate all the metadata features along the embedding dimension
             meta_concat = torch.cat(all_meta_embeddings, dim=-1)
-            # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding dim)
+
+            # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding_size)
             # this lets the model learn how to use the metadata features & prevents overfitting
             meta_l1 = self.combined_metadata_linear1(meta_concat)
             meta_activation = self.combined_metadata_activation(meta_l1)
             meta_l2 = self.combined_metadata_linear2(meta_activation)
-            # unsqueeze to make it 3D: (batch_size, 1, embedding_output_dim)
+            # unsqueeze to make it 3D: (batch_size, 1, embedding_size)
             meta_3D = meta_l2.unsqueeze(1)
 
             # fusing using MULTIPLICATION --> (batch_size, sequence_length, embedding_size)
-            if meta_integration_way == "pre_transf_mult":
+            if self.meta_integration_way == "pre_transf_mult":
                 x = x * meta_3D
             # fusing using CONCATENATION --> (batch_size, sequence_length + n, embedding_size)
-            elif meta_integration_way == "pre_transf_concat":
+            if self.meta_integration_way == "pre_transf_concat":
                 x = torch.cat((x, meta_3D), dim=1)
-            else:
-                raise IOError(
-                    f"the parameter meta_integration_way doesn't take the value '{meta_integration_way}'. Use 'pre_transf_mult' or 'pre_transf_concat'"
-                )
 
         # iterate over the list of TransformerEncoderLayers
         for enc_layer in self.encoder_layers:

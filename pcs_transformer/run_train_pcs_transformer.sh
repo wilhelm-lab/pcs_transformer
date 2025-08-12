@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-meta    # combined datasets + meta data
+#SBATCH --job-name=cm-pid    # combined datasets + meta data
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -25,8 +25,8 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-meta"     # TODO change this if needed!
-PROJECTNAME="top10"   # "top10"  "test_project"   # TODO change this if needed
+MODELNAME="cm-pid"     # TODO change this if needed!
+PROJECTNAME="meta_embedding"   # "pid_calibration"  "test_project2"   # TODO change this if needed
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -75,6 +75,13 @@ data:
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
     dataset_type: "pt"
     dataset_columns_to_keep: ['PXD_id', 'modified_sequence', 'dominant_cs']  # to be able to map tables back to each other
+    model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
+        #"flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
+        ##'experiment_type_vector', 'instrument_vector', 'MQ_version_vector',
+        #'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
+        ##"PXD_id_vector",
+        "PXD_id_int_categ",
+    ]
 model:
     embedding_output_dim: 64
     num_heads: 16                   # each attention head tends to a diff. part of the input (thus embedding dimensions & batch size must be divisible by num_heads)
@@ -83,14 +90,13 @@ model:
     num_transformer_layers: 6
     num_charges: 6
     model_flavour: "dominant"       # "relative", "dominant", "observed"
-shared_of_data_n_model:
+    scalar_meta_features_count: 0  # or 4
+    categorical_meta_feat_nr_cat: [47]  # or None; the number of entries here must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features
+    metadata_embedding_dim: 64
+    meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
+shared_of_data_n_model:   # this is passed to methods as is - don't change keys
     max_seq_len: 30
     alphabet: PTMS_ALPHABET
-    model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
-        "flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
-        'experiment_type_vector', 'instrument_vector', 'MQ_version_vector',
-        #"PXD_id_vector",
-    ]
 optimizer:
     lr: 0.001
     betas: [0.9, 0.98]
@@ -98,11 +104,11 @@ optimizer:
 training:
     #loss_method: "mean_squared_error_loss"  # this is optional, the 3 model flavours have pre-defined losses
 
-    number_of_epochs: 100          # usually ~ 100, at least 20 for PCS
+    number_of_epochs: 3  #100          # usually ~ 100, at least 20 for PCS
     log_freq: 10                 # wandb logging frequency
-    meta_integration_way: "pre_transf_concat"    # default is "pre_transf_mult", other options: "pre_transf_concat" or None
+
     metric_list: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse", "masked_mse", "masked_mae", "pcc", "kl_div"]   # None or list with: ["euclid_dist", "euclid_sim", "cosine_sim", "cross_entropy", "mae", "mse", "masked_mse", "masked_mae", "pcc", "kl_div"] # , "js_div" still needs some fixing
-    loss_mean_wo_1perc_worst: True   # default is False; drop 1% of the worst predictions before backpropagation, to avoid outliers having too much influence on the model
+    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
 
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
     early_stopper_patience: 20
