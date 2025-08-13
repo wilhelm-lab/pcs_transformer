@@ -158,7 +158,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 self.metadata_categorical_embedding_layers = nn.ModuleList(
                     [
                         nn.Embedding(
-                            num_embeddings=categorical_meta_feat_nr_cat[i],
+                            num_embeddings=categorical_meta_feat_nr_cat[i]
+                            + 1,  # to cover the absent case, too!
                             embedding_dim=self.metadata_embedding_dim,
                         )
                         for i in range(len(self.categorical_meta_feat_nr_cat))

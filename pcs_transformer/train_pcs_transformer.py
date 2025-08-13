@@ -445,8 +445,7 @@ if __name__ == "__main__":
         print(
             "available GPU name", torch.cuda.get_device_name(0)
         )  # Should return the name of the GPU
-    # device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
-    device = "cpu"
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(f"device used for this run: {device}")
 
     # tracking

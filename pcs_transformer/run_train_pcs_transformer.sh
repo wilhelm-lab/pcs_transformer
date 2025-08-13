@@ -91,7 +91,8 @@ model:
     num_charges: 6
     model_flavour: "dominant"       # "relative", "dominant", "observed"
     scalar_meta_features_count: 0  # or 4
-    categorical_meta_feat_nr_cat: [47]  # or None; the number of entries here must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features
+    # TODO the project IDs should be changed!
+    categorical_meta_feat_nr_cat: [47]  # or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of categories is listed.
     metadata_embedding_dim: 64
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:   # this is passed to methods as is - don't change keys
@@ -128,6 +129,8 @@ EOL
 # ============ run training ============= #
 
 echo "start job"
+
+CUDA_LAUNCH_BLOCKING=1  # for debugging, makes CUDA operations run synchronously and crash exactly where the problem is.
 
 /usr/bin/time -vo "$OUTPUT_DIR/run_stats.txt" python /cmnfs/home/a.schroeder/dev/wilhelm-lab/pcs_transformer/pcs_transformer/train_pcs_transformer.py -c $OUTPUT_DIR/config.yaml
 
