@@ -250,33 +250,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         if self.total_metadata_features > 0:
             # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
             if self.categorical_meta_feat_nr_cat is not None:
-                print(
-                    "# categorical layers:",
-                    len(self.metadata_categorical_embedding_layers),
-                    "their num_embeddings:",
-                    [
-                        x.num_embeddings
-                        for x in self.metadata_categorical_embedding_layers
-                    ],
-                    "# entries in categorical data list:",
-                    len(list_of_categorical_meta_tensors),
-                    "w/ # unique values:",
-                    [torch.unique(x) for x in list_of_categorical_meta_tensors],
-                )
-
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
+                # TODO later: change this to a more flexible way, e.g. by using a dict with feature names as keys and number of categories as values
 
-                # for i, (cat_tensor, max_cat) in enumerate(zip(list_of_categorical_meta_tensors, self.categorical_meta_feat_nr_cat)):
-                #     if (cat_tensor < 0).any() or (cat_tensor > max_cat).any():
-                #         raise ValueError(f"Categorical metadata tensor at index {i} has out-of-range indices. Allowed: 0 to {max_cat}, but found min {cat_tensor.min().item()}, max {cat_tensor.max().item()}")
-
-                # categorical_meta_embeddings = [
-                #     meta_layer(metadata_vect)
-                #     for meta_layer, metadata_vect in zip(
-                #         self.metadata_categorical_embedding_layers,
-                #         list_of_categorical_meta_tensors,
-                #     )
-                # ]
                 categorical_meta_embeddings = []
                 used_indices = set()
 
@@ -314,33 +290,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
             else:
                 categorical_meta_embeddings = []
-
-            # print(
-            #     "scalar layer", len(self.metadata_scalar_sinusoidal_encoding_layers),
-            #     "scalar data", len(list_of_scalar_meta_tensors),
-            #     [x.shape for x in list_of_scalar_meta_tensors]
-            # )
-
-            # for i, t in enumerate(list_of_scalar_meta_tensors):
-            #     t_cpu = t.detach().cpu()
-            #     if torch.isnan(t_cpu).any() or torch.isinf(t_cpu).any():
-            #         print(f"[ERROR] Scalar metadata tensor {i} has NaNs or Infs!")
-            #     else:
-            #         print(f"[OK] Scalar metadata tensor {i}: shape={t_cpu.shape}, dtype={t_cpu.dtype}")
-
-            # for i, t in enumerate(list_of_scalar_meta_tensors):
-            #     print("Values:", t)
-            #     if torch.isnan(t).any() or torch.isinf(t).any():
-            #         print(f"Scalar meta tensor {i} contains NaN or Inf")
-
-            #         raise ValueError("Bad scalar metadata tensor!")
-
-            # for i, layer in enumerate(self.metadata_scalar_sinusoidal_encoding_layers):
-            #     if torch.isnan(layer.weight).any() or torch.isinf(layer.weight).any():
-            #         print(f"Layer {i} has bad weights!")
-
-            # for i, (meta_layer, metadata_vect) in enumerate(zip(self.metadata_scalar_sinusoidal_encoding_layers, list_of_scalar_meta_tensors)):
-            #     print(f"Layer {i} device: {meta_layer.weight.device}, Tensor {i} device: {metadata_vect.device}")
 
             if self.scalar_meta_features_count > 0:
                 scalar_meta_embeddings = [
