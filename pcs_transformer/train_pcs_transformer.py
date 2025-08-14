@@ -61,7 +61,9 @@ def train_n_validate(
     lr_scheduler_step_size_up,
 ):
     # automatically logging gradients
-    wandb.watch(pcs_transformer_encoder, criterion, log="all", log_freq=log_freq)
+    wandb.watch(
+        pcs_transformer_encoder, log="all"
+    )  # , criterion, log="all", log_freq=log_freq
 
     # Learning rate scheduler  -  TODO try out other LR schedulers & try warm-up LR
     if lr_scheduler == "ReduceLROnPlateau":

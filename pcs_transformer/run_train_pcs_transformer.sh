@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-pid    # combined datasets + meta data
+#SBATCH --job-name=cm-meta    # combined datasets + meta data
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -25,7 +25,7 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-pid"     # TODO change this if needed!
+MODELNAME="cm-meta"     # TODO change this if needed!
 PROJECTNAME="meta_embedding"   # "pid_calibration"  "test_project2"   # TODO change this if needed
 
 # create specific identifier for this run
@@ -78,9 +78,9 @@ data:
     model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
         #"flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
         ##'experiment_type_vector', 'instrument_vector', 'MQ_version_vector',
-        #'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
+        'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
         ##"PXD_id_vector",
-        "PXD_id_int_categ",
+        #"PXD_id_int_categ",
     ]
 model:
     embedding_output_dim: 64
@@ -90,9 +90,11 @@ model:
     num_transformer_layers: 6
     num_charges: 6
     model_flavour: "dominant"       # "relative", "dominant", "observed"
-    scalar_meta_features_count: 0  # or 4
-    # TODO the project IDs should be changed!
-    categorical_meta_feat_nr_cat: [47]  # or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of categories is listed.
+    scalar_meta_features_count: 0    # 0 or 4
+    # TODO the pid's should be changed!
+    # TODO how can we make sure the order fits?
+    categorical_meta_feat_nr_cat: [8, 8, 12]  # [8, 8, 12], [48] or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of "real" (the non-absent) categories + 1 is listed, cause nn.Embedding expects values to start from 0 (cause it's an index). For some features the +1 is actually used by the absent token (0), for PID it is unused.
+    #metadata_features: ["experiment_type_int_categ", "instrument_int_categ", "MQ_version_int_categ"]  # these are the metadata features that are used in the model, they must be contained in model_feature
     metadata_embedding_dim: 64
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:   # this is passed to methods as is - don't change keys
