@@ -269,10 +269,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                             continue  # already matched to a previous embedding
 
                         # Check if all indices in the tensor are within range
-                        min_val = metadata_vect.min().item()
-                        max_val = metadata_vect.max().item()
-
-                        if 0 <= min_val and max_val < expected_num_embeddings:
+                        if (
+                            0 <= metadata_vect.min().item()
+                            and metadata_vect.max().item() < expected_num_embeddings
+                        ):
                             # Match found
                             categorical_meta_embeddings.append(
                                 meta_layer(metadata_vect)
