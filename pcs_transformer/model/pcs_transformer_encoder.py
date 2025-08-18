@@ -251,42 +251,14 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
             if self.categorical_meta_feat_nr_cat is not None:
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
-                # TODO later: change this to a more flexible way, e.g. by using a dict with feature names as keys and number of categories as values
-
-                categorical_meta_embeddings = []
-                used_indices = set()
-
-                for i, meta_layer in enumerate(
-                    self.metadata_categorical_embedding_layers
-                ):
-                    expected_num_embeddings = (
-                        meta_layer.num_embeddings
-                    )  # this includes the +1 already
-                    matched = False
-
-                    for j, metadata_vect in enumerate(list_of_categorical_meta_tensors):
-                        if j in used_indices:
-                            continue  # already matched to a previous embedding
-
-                        # Check if all indices in the tensor are within range
-                        if (
-                            0 <= metadata_vect.min().item()
-                            and metadata_vect.max().item() < expected_num_embeddings
-                        ):
-                            # Match found
-                            categorical_meta_embeddings.append(
-                                meta_layer(metadata_vect)
-                            )
-                            used_indices.add(j)
-                            matched = True
-                            break  # move on to the next meta_layer
-
-                    if not matched:
-                        raise ValueError(
-                            f"[ERROR] Could not find a matching metadata tensor for embedding layer {i} "
-                            f"(expected indices < {expected_num_embeddings}).\n"
-                            f"Check that `categorical_meta_feat_nr_cat` matches the actual metadata tensor order."
-                        )
+                # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number of categories as values
+                categorical_meta_embeddings = [
+                    meta_layer(metadata_vect)
+                    for meta_layer, metadata_vect in zip(
+                        self.metadata_categorical_embedding_layers,
+                        list_of_categorical_meta_tensors,
+                    )
+                ]
 
             else:
                 categorical_meta_embeddings = []
