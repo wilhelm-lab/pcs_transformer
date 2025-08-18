@@ -47,7 +47,6 @@ def train_n_validate(
     optimizer,
     criterion,
     number_of_epochs,
-    log_freq,
     metric_list,
     loss_percentile_excl_from_mean,
     early_stopper_patience,
@@ -60,10 +59,8 @@ def train_n_validate(
     lr_scheduler_max_lr,
     lr_scheduler_step_size_up,
 ):
-    # automatically logging gradients
-    wandb.watch(
-        pcs_transformer_encoder, log="all"
-    )  # , criterion, log="all", log_freq=log_freq
+    # automatically log development of gradients & parameters
+    wandb.watch(pcs_transformer_encoder, log="all")
 
     # Learning rate scheduler  -  TODO try out other LR schedulers & try warm-up LR
     if lr_scheduler == "ReduceLROnPlateau":
