@@ -67,7 +67,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
             ValueError: If neither scalar_meta_features_count nor categorical_meta_feat_nr_cat is provided when model_features is provided.
-            ValueError: If meta_integration_way is not one of the predefined values ('pre_transf_mult', 'pre_transf_concat').
+            ValueError: If meta_integration_way is not one of the predefined values ('pre_transf_mult', 'pre_transf_concat') in case of presence of metadata.
 
         Author: Ayla Schröder
         """
@@ -102,9 +102,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             if self.meta_integration_way not in [
                 "pre_transf_mult",
                 "pre_transf_concat",
+                None,
             ]:
                 raise ValueError(
-                    f"the parameter meta_integration_way doesn't take the value '{meta_integration_way}'. Use 'pre_transf_mult' or 'pre_transf_concat'"
+                    f"the parameter meta_integration_way doesn't take the value '{meta_integration_way}'. When metatada is provided, use 'pre_transf_mult' or 'pre_transf_concat'. Else None"
                 )
             print(
                 "# scalar metadata features:",

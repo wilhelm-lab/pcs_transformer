@@ -273,13 +273,6 @@ def train_val_test_pipeline(hyperparameters):
         # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
         data = ChargeStateDataset(**config.data, **config.shared_of_data_n_model)
 
-        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
-        tmp_batch = next(iter(data.tensor_train_data))
-        (
-            tmp_train_scalar_metadata_vectors,
-            tmp_train_categorical_metadata_vectors,
-        ) = metadata_tensor_collector(tmp_batch, config.data["model_features"], device)
-
         # initialize a transformer-encoder instance, includes embedding, positional encoding,
         # several encoder layers & meta data encoding
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
@@ -290,18 +283,25 @@ def train_val_test_pipeline(hyperparameters):
 
         # create model summary table & model graph
         # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+        tmp_batch = next(iter(data.tensor_train_data))
+
         if config.data["model_features"] is None:
             tmp_input_data = (
                 tmp_batch[config.data["sequence_column"]].to(device),
             )  # first input to model forward call: 1 batch of encoded seq.
         else:
+            # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+            tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
+                tmp_batch, config.data["model_features"], device
+            )
+
             tmp_input_data = [
                 tmp_batch[config.data["sequence_column"]].to(
                     device
                 ),  # first input to model forward call: 1 batch of encoded seq.
                 # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
-                tmp_train_scalar_metadata_vectors,
-                tmp_train_categorical_metadata_vectors,
+                tmp_scalar_meta,
+                tmp_cat_meta,
             ]
 
         model_summary_n_graph(
@@ -469,6 +469,12 @@ if __name__ == "__main__":
 
     if config["data"]["model_features"] == "None":
         config["data"]["model_features"] = None
+
+    if config["model"]["categorical_meta_feat_nr_cat"] == "None":
+        config["model"]["categorical_meta_feat_nr_cat"] = None
+
+    if config["model"]["meta_integration_way"] == "None":
+        config["model"]["meta_integration_way"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":

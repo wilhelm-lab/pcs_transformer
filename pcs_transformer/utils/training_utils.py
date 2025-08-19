@@ -81,7 +81,7 @@ def metadata_tensor_collector(
     """
 
     if feature_name_list is None:
-        return None, None, None
+        return None, None
 
     scalar_metadata_tensors = []
     categorical_metadata_tensors = []
