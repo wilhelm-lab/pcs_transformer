@@ -10,7 +10,7 @@ import torch
 
 from .evaluation_utils import apply_eval_metrics_per_seq
 from .loss_utils import calc_loss
-from .training_utils import metadata_vector_collector
+from .training_utils import metadata_tensor_collector
 
 
 def test_model_n_report(
@@ -21,7 +21,6 @@ def test_model_n_report(
     seq_column: str,
     label_column: str,
     meta_feature_names: Iterable,
-    meta_integration_way: str,
     metric_list: Iterable = None,
 ) -> dict:
     """Model inference on test set and reporting of results.
@@ -34,7 +33,6 @@ def test_model_n_report(
         seq_column (str): column name for the sequence information.
         label_column (str): column name for the label information.
         meta_feature_names (Iterable): list of metadata feature names.
-        meta_integration_way (str): integration method for metadata features. Input to the model.
         metric_list (Iterable, optional): list of evaluation metrics to apply. Defaults to None.
 
     Returns:
@@ -63,14 +61,15 @@ def test_model_n_report(
             )
 
             # extract the metadata tensors from batch via names in metadata_col_list
-            test_metadata_vectors, _ = metadata_vector_collector(
-                batch, meta_feature_names, device
-            )
+            (
+                test_scalar_metadata_tensors,
+                test_categorical_metadata_tensors,
+            ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
             test_charge_prediction = pcs_transformer_encoder(
                 src=test_seq,
-                list_of_meta_tensors=test_metadata_vectors,
-                meta_integration_way=meta_integration_way,
+                list_of_scalar_meta_tensors=test_scalar_metadata_tensors,
+                list_of_categorical_meta_tensors=test_categorical_metadata_tensors,
             )
             test_predictions_vector.append(test_charge_prediction)
 

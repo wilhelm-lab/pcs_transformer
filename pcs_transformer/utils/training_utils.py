@@ -55,10 +55,13 @@ class EarlyStopper:
         return False
 
 
-def metadata_vector_collector(
+def metadata_tensor_collector(
     batch: torch.Tensor, feature_name_list: Iterable, device: torch.device
 ) -> Tuple[Iterable, Iterable]:
-    """Collect metadata vectors from the batch and determine their second dimension size
+    """Collect metadata vectors from the batch and differentiate between scalar and categorical (k-hot) metadata.
+
+    Since the dataset class has a single parameter for metadata, their names are used for differentiation.
+    They either end w/ "_scaled" or w/ "_int_categ".
 
     Args:
         batch (torch.Tensor): batch of data
@@ -66,11 +69,13 @@ def metadata_vector_collector(
         device (torch.device): device to move the metadata vectors to
 
     Returns:
-        Iterable: collected metadata vectors
-        Iterable: second dimension sizes of the metadata vectors
+        Iterable: collected scalar metadata tensors
+        Iterable: collected categorical metadata tensors
+        Iterable: the numbers of categories for each categorical metadata tensor
 
     Raises:
         ValueError: if a feature name is not found in the batch
+        ValueError: if a feature name does not end with "_scaled" or "_int_categ" - cannot differentiate metadata type
 
     Author: Ayla Schröder
     """
@@ -78,23 +83,37 @@ def metadata_vector_collector(
     if feature_name_list is None:
         return None, None
 
-    collected_metadata_vectors = []
-    collected_metadata_sec_dim_shape = []
+    scalar_metadata_tensors = []
+    categorical_metadata_tensors = []
 
     for feature_name in feature_name_list:
         if feature_name in batch:
-            # .to(device) needs to be done for each elem. in list
-            collected_metadata_vectors.append(batch[feature_name].to(device))
-            if batch[feature_name].dim() > 1:
-                # 2D metadata with actual second dimension (e.g. one-hot-encoded categories)
-                collected_metadata_sec_dim_shape.append(batch[feature_name].shape[1])
+            # differentiate scalar & categorical, .to(device) needs to be done for each elem. in list
+            if feature_name.endswith("_scaled"):
+                scalar_metadata_tensors.append(
+                    batch[feature_name].to(device, dtype=torch.float32)
+                )
+            elif feature_name.endswith("_int_categ"):
+                categorical_metadata_tensors.append(
+                    batch[feature_name].to(device, dtype=torch.int64)
+                )
             else:
-                # 1D metadata (e.g. scalar values) --> will need to add second dimension in model forward
-                collected_metadata_sec_dim_shape.append(1)
+                raise ValueError(
+                    f"Feature {feature_name} does not end with '_scaled' or '_int_categ', cannot determine metadata type"
+                )
         else:
             raise ValueError(f"Feature {feature_name} not found in batch")
 
-    return collected_metadata_vectors, collected_metadata_sec_dim_shape
+    # replace empty lists with None
+    if not scalar_metadata_tensors:
+        scalar_metadata_tensors = None
+    if not categorical_metadata_tensors:
+        categorical_metadata_tensors = None
+
+    return (
+        scalar_metadata_tensors,
+        categorical_metadata_tensors,
+    )
 
 
 def model_summary_n_graph(
@@ -104,16 +123,21 @@ def model_summary_n_graph(
 
     Args:
         model (torch.nn.Module): model to be summarized
-        tmp_input_data (Union[Iterable, torch.Tensor]): input data for the model, either a list of several tensor inputs or a single tensor
+        tmp_input_data (Union[Iterable, torch.Tensor]): input data for the forward() call of the model,
+            either a list of several inputs (src: torch.Tensor, list_of_scalar_meta_tensors: Iterable (of tensors) = None,
+            list_of_categorical_meta_tensors: Iterable (of tensors) = None, meta_integration_way: str = "pre_transf_concat")
+            in the metadata case, or a single tensor (src) if no metadata is used.
         OUTDIR (Path): output directory for the model architecture graph
 
     Author: Ayla Schröder
     """
 
-    # tabular summary of the model architecture & parameters, etc.
+    # tabular summary of the model architecture & parameters, etc. (torchinfo)
     summary(
         model=model,
-        input_data=tmp_input_data if len(tmp_input_data) < 2 else tmp_input_data[:-1],
+        input_data=[
+            x if x is not None else 0 for x in tmp_input_data
+        ],  # torchinfo can't deal with None values
         col_names=[
             "input_size",
             "output_size",
