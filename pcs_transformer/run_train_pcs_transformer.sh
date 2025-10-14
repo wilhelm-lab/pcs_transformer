@@ -68,6 +68,7 @@ data:
     val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/all/repo_csd_combi40_val.parquet"
     test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/project_wise_agg/all/repo_csd_combi40_test.parquet"
     shuffle: True       # new param, before was False (still the default value)
+
     data_format: "parquet"
     sequence_column: "proforma"
     label_column: "dominant_cs_vector"
