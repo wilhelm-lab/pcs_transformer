@@ -1,4 +1,4 @@
-"""train, validate & test PyTorch Transformer-Encoder Precursor Charge State Predictor
+"""train & validate PyTorch Transformer-Encoder Precursor Charge State Predictor
 
 uses dataset class of dlomix
 
@@ -20,8 +20,6 @@ import torch
 import torch.optim as optim
 import wandb
 import yaml
-
-# from codebase.plotting import plot_eval_metrics, plot_test_set_loss_distribution
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 from dlomix.data.charge_state import ChargeStateDataset
 from tqdm.auto import tqdm
@@ -34,7 +32,6 @@ from pcs_transformer.utils import (
     initialize_loss_criterion,
     metadata_tensor_collector,
     model_summary_n_graph,
-    test_model_n_report,
 )
 
 
@@ -249,8 +246,8 @@ def train_n_validate(
     return pcs_transformer_encoder, eval_metrics_across_epochs
 
 
-def train_val_test_pipeline(hyperparameters):
-    """wandb training, validation & testing pipeline
+def train_val_pipeline(hyperparameters):
+    """wandb training & validation pipeline
 
     taken (& adjusted) from https://docs.wandb.ai/tutorials/pytorch
 
@@ -362,58 +359,6 @@ def train_val_test_pipeline(hyperparameters):
         # )
         # wandb.save(Path(config.general["output_dir"]) / "trained_pcs_model.onnx")
 
-        # model inference on test set
-        criterion_test = initialize_loss_criterion(
-            loss_name=config.training["loss_method"]
-            if "loss_method" in config.training.keys()
-            else None,
-            loss_reduction="none",  # for testing keep info per sequence separate
-            model_flavour=config.model["model_flavour"],
-        )
-
-        if "test_data_source" not in config.data:
-            print("no test split data available - skipping testing step")
-        else:
-            test_predictions_n_eval_per_seq = test_model_n_report(
-                pcs_transformer_encoder=pcs_transformer_encoder,
-                hugg_dataset=data,
-                device=device,
-                criterion=criterion_test,
-                seq_column=config.data["sequence_column"],
-                label_column=config.data["label_column"],
-                meta_feature_names=config.data["model_features"],
-                metric_list=config.training["metric_list"],
-            )
-            # log mean & median of all test metrics & loss
-            mean_logging = {}
-            for metric in config.training["metric_list"]:
-                mean_logging[f"test_{metric}_mean"] = np.mean(
-                    test_predictions_n_eval_per_seq[f"test_{metric}"]
-                )
-                mean_logging[f"test_{metric}_median"] = np.median(
-                    test_predictions_n_eval_per_seq[f"test_{metric}"]
-                )
-            mean_logging["test_loss_mean"] = np.mean(
-                test_predictions_n_eval_per_seq["test_loss"]
-            )
-            mean_logging["test_loss_median"] = np.median(
-                test_predictions_n_eval_per_seq["test_loss"]
-            )
-            wandb.log(mean_logging)
-
-            test_predictions_df = pd.DataFrame(test_predictions_n_eval_per_seq)
-            test_predictions_df.to_parquet(
-                Path(config.general["output_dir"])
-                / f"{config.general['model_name']}_test_set_predictions_n_losses.parquet"
-            )
-
-            # plot_test_set_loss_distribution(
-            #     model_name=config.general["model_name"],
-            #     outdir=Path(config.general["output_dir"]),
-            #     model_flavour=config.model["model_flavour"],
-            #     test_predictions_df=test_predictions_df,
-            # )
-
         wandb.finish()
         if wandb.run is not None:
             shutil.rmtree(wandb.run.dir)  # Delete the local W&B run directory
@@ -507,5 +452,5 @@ if __name__ == "__main__":
     yaml.dump(config, file)
     file.close()
 
-    # actual model training, validation & testing
-    train_val_test_pipeline(hyperparameters=config)
+    # actual model training & validation
+    train_val_pipeline(hyperparameters=config)
