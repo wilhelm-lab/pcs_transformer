@@ -32,7 +32,7 @@ from pcs_transformer.utils import (
     apply_eval_metrics_batchwise,
     calc_loss,
     initialize_loss_criterion,
-    metadata_vector_collector,
+    metadata_tensor_collector,
     model_summary_n_graph,
     test_model_n_report,
 )
@@ -47,8 +47,6 @@ def train_n_validate(
     optimizer,
     criterion,
     number_of_epochs,
-    log_freq,
-    meta_integration_way,
     metric_list,
     loss_percentile_excl_from_mean,
     early_stopper_patience,
@@ -61,8 +59,8 @@ def train_n_validate(
     lr_scheduler_max_lr,
     lr_scheduler_step_size_up,
 ):
-    # automatically logging gradients
-    wandb.watch(pcs_transformer_encoder, criterion, log="all", log_freq=log_freq)
+    # automatically log development of gradients & parameters
+    wandb.watch(pcs_transformer_encoder, log="all")
 
     # Learning rate scheduler  -  TODO try out other LR schedulers & try warm-up LR
     if lr_scheduler == "ReduceLROnPlateau":
@@ -120,17 +118,18 @@ def train_n_validate(
             ), train_label.to(device, dtype=torch.float32)
 
             # extract the metadata tensors from batch via names in metadata_col_list
-            train_metadata_vectors, _ = metadata_vector_collector(
-                batch, metadata_col_list, device
-            )
+            (
+                train_scalar_metadata_tensors,
+                train_categorical_metadata_tensors,
+            ) = metadata_tensor_collector(batch, metadata_col_list, device)
 
             optimizer.zero_grad()  # zero gradients
 
             # forward pass (The model goes through the batch of training data, performing its forward() function calculations)
             charge_prediction = pcs_transformer_encoder(
                 src=train_seq,
-                list_of_meta_tensors=train_metadata_vectors,
-                meta_integration_way=meta_integration_way,
+                list_of_scalar_meta_tensors=train_scalar_metadata_tensors,
+                list_of_categorical_meta_tensors=train_categorical_metadata_tensors,
             )
             # collect mean training loss per batch
             train_loss = calc_loss(
@@ -187,15 +186,16 @@ def train_n_validate(
                 )
 
                 # extract the metadata tensors from batch via names in metadata_col_list
-                val_metadata_vectors, _ = metadata_vector_collector(
-                    val_batch, metadata_col_list, device
-                )
+                (
+                    val_scalar_metadata_tensors,
+                    val_categorical_metadata_tensors,
+                ) = metadata_tensor_collector(val_batch, metadata_col_list, device)
 
                 # 2 D matrix batch size x charge vector size
                 val_prediction = pcs_transformer_encoder(
                     src=val_seq,
-                    list_of_meta_tensors=val_metadata_vectors,
-                    meta_integration_way=meta_integration_way,
+                    list_of_scalar_meta_tensors=val_scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=val_categorical_metadata_tensors,
                 )
                 # collect mean validation loss per batch
                 eval_metrics_per_batch["val_loss"] += calc_loss(
@@ -273,34 +273,35 @@ def train_val_test_pipeline(hyperparameters):
         # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
         data = ChargeStateDataset(**config.data, **config.shared_of_data_n_model)
 
-        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
-        tmp_batch = next(iter(data.tensor_train_data))
-        tmp_train_metadata_vectors, metadata_sec_dim_shape = metadata_vector_collector(
-            tmp_batch, config.shared_of_data_n_model["model_features"], device
-        )
-
         # initialize a transformer-encoder instance, includes embedding, positional encoding,
         # several encoder layers & meta data encoding
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
             **config.shared_of_data_n_model,
-            metadata_sec_dim_shapes=metadata_sec_dim_shape,
         )
         pcs_transformer_encoder.to(device)  # send the model to device
 
-        # print out model summary
-        # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model:
-        if config.shared_of_data_n_model["model_features"] is None:
+        # create model summary table & model graph
+        # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+        tmp_batch = next(iter(data.tensor_train_data))
+
+        if config.data["model_features"] is None:
             tmp_input_data = (
                 tmp_batch[config.data["sequence_column"]].to(device),
             )  # first input to model forward call: 1 batch of encoded seq.
         else:
+            # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+            tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
+                tmp_batch, config.data["model_features"], device
+            )
+
             tmp_input_data = [
                 tmp_batch[config.data["sequence_column"]].to(
                     device
                 ),  # first input to model forward call: 1 batch of encoded seq.
-                tmp_train_metadata_vectors,  # second input to model forward call: list of (mostly) 1D metadata features
-                config.training["meta_integration_way"],
+                # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+                tmp_scalar_meta,
+                tmp_cat_meta,
             ]
 
         model_summary_n_graph(
@@ -333,7 +334,7 @@ def train_val_test_pipeline(hyperparameters):
             data=data,  # this contains train & val dataloaders incl. metadata
             seq_col=config.data["sequence_column"],
             charge_col=config.data["label_column"],
-            metadata_col_list=config.shared_of_data_n_model["model_features"],
+            metadata_col_list=config.data["model_features"],
             optimizer=optimizer,
             criterion=criterion,
             **config.training,
@@ -352,17 +353,14 @@ def train_val_test_pipeline(hyperparameters):
             Path(config.general["output_dir"]) / "trained_pcs_model_state_dict.pt",
         )
 
-        # model ONNX export & save to wandb
-        torch.onnx.export(
-            pcs_transformer_encoder,
-            (
-                tmp_batch[config.data["sequence_column"]].to(device),
-                tmp_train_metadata_vectors,
-            ),  # dummy input
-            Path(config.general["output_dir"]) / "trained_pcs_model.onnx",
-            opset_version=20,  # higher operator set versions "may remove unnecessary details" (info from wandb support)
-        )
-        wandb.save(Path(config.general["output_dir"]) / "trained_pcs_model.onnx")
+        # # model ONNX export & save to wandb
+        # torch.onnx.export(
+        #     pcs_transformer_encoder,
+        #     tmp_input_data,  # dummy input
+        #     Path(config.general["output_dir"]) / "trained_pcs_model.onnx",
+        #     opset_version=20,  # higher operator set versions "may remove unnecessary details" (info from wandb support)
+        # )
+        # wandb.save(Path(config.general["output_dir"]) / "trained_pcs_model.onnx")
 
         # model inference on test set
         criterion_test = initialize_loss_criterion(
@@ -383,8 +381,7 @@ def train_val_test_pipeline(hyperparameters):
                 criterion=criterion_test,
                 seq_column=config.data["sequence_column"],
                 label_column=config.data["label_column"],
-                meta_feature_names=config.shared_of_data_n_model["model_features"],
-                meta_integration_way=config.training["meta_integration_way"],
+                meta_feature_names=config.data["model_features"],
                 metric_list=config.training["metric_list"],
             )
             # log mean & median of all test metrics & loss
@@ -470,8 +467,14 @@ if __name__ == "__main__":
     # the following "general" params are added for later tracking & reconstruction purposes
     config["general"]["script_path"] = Path(__file__)
 
-    if config["shared_of_data_n_model"]["model_features"] == "None":
-        config["shared_of_data_n_model"]["model_features"] = None
+    if config["data"]["model_features"] == "None":
+        config["data"]["model_features"] = None
+
+    if config["model"]["categorical_meta_feat_nr_cat"] == "None":
+        config["model"]["categorical_meta_feat_nr_cat"] = None
+
+    if config["model"]["meta_integration_way"] == "None":
+        config["model"]["meta_integration_way"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":
