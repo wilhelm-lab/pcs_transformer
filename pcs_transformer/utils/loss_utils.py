@@ -1,4 +1,4 @@
-"""methods to initialize & apply Pytorch loss functions & room for definition of custom losses
+"""methods to initialize & apply Pytorch loss functions
 
 Author: Ayla Schröder
 """
@@ -6,6 +6,7 @@ Author: Ayla Schröder
 
 import torch
 import torch.nn as nn
+from custom_losses import KLMSELoss, RootCosineSimilarity, norm
 from scipy.stats import norm  # to get z-score
 
 
@@ -49,6 +50,15 @@ def initialize_loss_criterion(
 
         elif loss_name == "euclidean_distance_loss":
             criterion = nn.PairwiseDistance(p=2)
+
+        # 2 custom losses developed in MP25
+        elif loss_name == "kl_mse_loss":
+            # parameter values were optimized by Adrian, taken from "config_final_model.yaml": "KLMSELoss_02F100"
+            criterion = KLMSELoss(reduction=loss_reduction, kl_alpha=0.2, factor=100)
+
+        elif loss_name == "root_cosine_similarity_loss":
+            # info by Annette: "RootCosineSimilarity_05"
+            criterion = RootCosineSimilarity(reduction=loss_reduction)
 
         # TODO add custom loss functions
 
@@ -95,7 +105,8 @@ def calc_loss(
 
     Author: Ayla Schröder
     """
-
+    # some special cases for certain loss functions
+    # TODO add custom loss functions - if needed
     if isinstance(criterion, nn.CosineEmbeddingLoss):
         # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
         target = torch.ones(
@@ -109,10 +120,19 @@ def calc_loss(
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
 
-    else:
-        loss = criterion(prediction, label)
+    elif isinstance(criterion, KLMSELoss):
+        # parameter values were optimized by Adrian, taken from "config_final_model.yaml":
+        norm_pred_cs = norm(prediction, ntype="ntoz")
+        loss = criterion(norm_pred_cs, label)
 
-    # TODO add custom loss functions
+    elif isinstance(criterion, RootCosineSimilarity):
+        # info by Annette: Für MAE ist RootCosine_05 die bessere Wahl
+        norm_pred_cs = norm(prediction, ntype="softmax")
+        loss = criterion(norm_pred_cs, label)
+
+    else:
+        # all the other loss functions
+        loss = criterion(prediction, label)
 
     # filter losses to exclude worst percentile (loss_percentile_excl_from_mean)
     if loss_percentile_excl_from_mean is not None:
