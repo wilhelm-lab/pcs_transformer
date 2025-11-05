@@ -334,7 +334,7 @@ def train_val_pipeline(hyperparameters):
             metadata_col_list=config.data["model_features"],
             optimizer=optimizer,
             criterion=criterion,
-            **config.training,
+            **{k: v for k, v in config.training.items() if k != "loss_method"},
         )
 
         # save the eval metrics (csv cause 1 row per epoch)

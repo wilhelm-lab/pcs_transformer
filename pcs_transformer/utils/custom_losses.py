@@ -32,15 +32,16 @@ class KLMSELoss(nn.Module):
 
     def __init__(self, reduction, kl_alpha=0.5, factor=1):
         super().__init__()
-        if reduction == "mean":
+        self.reduction = reduction
+        if self.reduction == "mean":
             self._kldiv_module = nn.KLDivLoss(reduction="batchmean")
         else:
-            self._kldiv_module = nn.KLDivLoss(reduction=reduction)
+            self._kldiv_module = nn.KLDivLoss(reduction=self.reduction)
         # wrapper that applies log_softmax to predictions before KLDivLoss
         self.kldiv_loss = lambda predictions, true_label: self._kldiv_module(
             F.log_softmax(predictions, dim=1), true_label
         )
-        self.mse_loss = nn.MSELoss(reduction=reduction)
+        self.mse_loss = nn.MSELoss(reduction=self.reduction)
         self.alpha = kl_alpha
         self.factor = factor
 
@@ -133,8 +134,9 @@ class RootCosineSimilarity(nn.Module):
 
     def __init__(self, reduction, exponent=0.5):
         super().__init__()
+        self.reduction = reduction
         self.exponent = exponent
-        self.loss = CosineLoss(reduction=reduction)
+        self.loss = CosineLoss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
         """
