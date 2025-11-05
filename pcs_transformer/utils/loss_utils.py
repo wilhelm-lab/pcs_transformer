@@ -6,8 +6,8 @@ Author: Ayla Schröder
 
 import torch
 import torch.nn as nn
-from custom_losses import KLMSELoss, RootCosineSimilarity, norm
-from scipy.stats import norm  # to get z-score
+
+from .custom_losses import KLMSELoss, RootCosineSimilarity, pre_loss_norm
 
 
 def initialize_loss_criterion(
@@ -122,12 +122,12 @@ def calc_loss(
 
     elif isinstance(criterion, KLMSELoss):
         # parameter values were optimized by Adrian, taken from "config_final_model.yaml":
-        norm_pred_cs = norm(prediction, ntype="ntoz")
+        norm_pred_cs = pre_loss_norm(prediction, ntype="ntoz")
         loss = criterion(norm_pred_cs, label)
 
     elif isinstance(criterion, RootCosineSimilarity):
         # info by Annette: Für MAE ist RootCosine_05 die bessere Wahl
-        norm_pred_cs = norm(prediction, ntype="softmax")
+        norm_pred_cs = pre_loss_norm(prediction, ntype="softmax")
         loss = criterion(norm_pred_cs, label)
 
     else:

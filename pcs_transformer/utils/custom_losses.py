@@ -152,7 +152,7 @@ class RootCosineSimilarity(nn.Module):
         return self.loss(y_pred, y_true)
 
 
-def norm(batch_vector, ntype=None, epsilon=1e-5):
+def pre_loss_norm(batch_vector, ntype=None, epsilon=1e-5):
     """
     Applies different normalization strategies to a batch of vectors.
 
