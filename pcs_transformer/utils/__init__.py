@@ -19,4 +19,5 @@ __all__ = [
     "masked_mean_absolute_error",
     "apply_eval_metrics_per_seq",
     "global_classification_eval_metrices",
+    "global_multiclass_classification_eval_metrices",
 ]

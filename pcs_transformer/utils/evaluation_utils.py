@@ -2,6 +2,7 @@
 
 Author: Ayla Schröder
 """
+from pathlib import Path
 from typing import Iterable
 
 import numpy as np
@@ -9,6 +10,13 @@ import torch
 import torch.nn.functional as F
 from torchmetrics.classification import (
     BinaryMatthewsCorrCoef,
+    MulticlassAccuracy,
+    MulticlassConfusionMatrix,
+    MulticlassF1Score,
+    MulticlassMatthewsCorrCoef,
+    MulticlassPrecision,
+    MulticlassRecall,
+    MulticlassSpecificity,
     MultilabelAccuracy,
     MultilabelF1Score,
     MultilabelMatthewsCorrCoef,
@@ -337,7 +345,7 @@ def global_classification_eval_metrices(
     split: str = "test",
     classification_threshold: float = 0.5,
 ) -> dict:
-    """global confusion matrix scores
+    """global confusion matrix scores | multilabel classification - to be used for CSD prediction
 
     This method is called once per dataset. For each score, a single metric value per class (here CS) is returned.
     Except for MCC, which returns a single value across the CSs.
@@ -415,5 +423,58 @@ def global_classification_eval_metrices(
             )
 
         global_eval_metrics[f"{split}_mcc"] = cs_wise_mcc
+
+    return global_eval_metrics
+
+
+def global_multiclass_classification_eval_metrices(
+    outpath: Path,
+    predicted_label: torch.Tensor,
+    actual_label: torch.Tensor,
+    global_eval_metrics: dict,
+    metric_list: Iterable,
+    split: str = "test",
+    nr_of_charge_states=6,
+) -> dict:
+    """global confusion matrix scores for Multiclass classification - to be used for dominant CS prediction"""
+
+    if "confusion_matrix" in metric_list:
+        confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_confusion_matrix"] = confusion_matrix(
+            predicted_label, actual_label
+        )
+        # confusion_matrix.plot()
+        # save_fig(outpath)
+        # plt.close()
+
+    if "accuracy" in metric_list:
+        accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_accuracy"] += accuracy(
+            predicted_label, actual_label
+        )
+
+    if "precision" in metric_list:
+        precision = MulticlassPrecision(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_precision"] += precision(
+            predicted_label, actual_label
+        )
+
+    if "recall" in metric_list:
+        recall = MulticlassRecall(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_recall"] += recall(predicted_label, actual_label)
+
+    if "specificity" in metric_list:
+        specificity = MulticlassSpecificity(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_specificity"] += specificity(
+            predicted_label, actual_label
+        )
+
+    if "f1" in metric_list:
+        f1 = MulticlassF1Score(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_f1"] += f1(predicted_label, actual_label)
+
+    if "mcc" in metric_list:
+        mcc = MulticlassMatthewsCorrCoef(num_classes=nr_of_charge_states)
+        global_eval_metrics[f"{split}_mcc"] = mcc(predicted_label, actual_label)
 
     return global_eval_metrics
