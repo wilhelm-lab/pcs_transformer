@@ -432,49 +432,41 @@ def global_multiclass_classification_eval_metrices(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
     global_eval_metrics: dict,
-    metric_list: Iterable,
-    split: str = "test",
     nr_of_charge_states=6,
 ) -> dict:
     """global confusion matrix scores for Multiclass classification - to be used for dominant CS prediction"""
 
-    if "confusion_matrix" in metric_list:
+    if "confusion_matrix" in global_eval_metrics.keys():
         confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_confusion_matrix"] = confusion_matrix(
+        global_eval_metrics["confusion_matrix"] = confusion_matrix(
             predicted_label, actual_label
         )
         # confusion_matrix.plot()
         # save_fig(outpath)
         # plt.close()
 
-    if "accuracy" in metric_list:
+    if "accuracy" in global_eval_metrics.keys():
         accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_accuracy"] += accuracy(
-            predicted_label, actual_label
-        )
+        global_eval_metrics["accuracy"] += accuracy(predicted_label, actual_label)
 
-    if "precision" in metric_list:
+    if "precision" in global_eval_metrics.keys():
         precision = MulticlassPrecision(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_precision"] += precision(
-            predicted_label, actual_label
-        )
+        global_eval_metrics["precision"] += precision(predicted_label, actual_label)
 
-    if "recall" in metric_list:
+    if "recall" in global_eval_metrics.keys():
         recall = MulticlassRecall(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_recall"] += recall(predicted_label, actual_label)
+        global_eval_metrics["recall"] += recall(predicted_label, actual_label)
 
-    if "specificity" in metric_list:
+    if "specificity" in global_eval_metrics.keys():
         specificity = MulticlassSpecificity(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_specificity"] += specificity(
-            predicted_label, actual_label
-        )
+        global_eval_metrics["specificity"] += specificity(predicted_label, actual_label)
 
-    if "f1" in metric_list:
+    if "f1" in global_eval_metrics.keys():
         f1 = MulticlassF1Score(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_f1"] += f1(predicted_label, actual_label)
+        global_eval_metrics["f1"] += f1(predicted_label, actual_label)
 
-    if "mcc" in metric_list:
+    if "mcc" in global_eval_metrics.keys():
         mcc = MulticlassMatthewsCorrCoef(num_classes=nr_of_charge_states)
-        global_eval_metrics[f"{split}_mcc"] = mcc(predicted_label, actual_label)
+        global_eval_metrics["mcc"] = mcc(predicted_label, actual_label)
 
     return global_eval_metrics
