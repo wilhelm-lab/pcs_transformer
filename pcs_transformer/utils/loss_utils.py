@@ -7,7 +7,7 @@ Author: Ayla Schröder
 import torch
 import torch.nn as nn
 
-from .custom_losses import KLMSELoss, RootCosineSimilarity, pre_loss_norm
+from .custom_losses import CosineLoss, KLMSELoss, RootCosineSimilarity, pre_loss_norm
 
 
 def initialize_loss_criterion(
@@ -59,6 +59,9 @@ def initialize_loss_criterion(
         elif loss_name == "root_cosine_similarity_loss":
             # info by Annette: "RootCosineSimilarity_05"
             criterion = RootCosineSimilarity(reduction=loss_reduction)
+
+        elif loss_name == "cosine_similarity_loss":
+            criterion = CosineLoss(reduction=loss_reduction)
 
         # TODO add custom loss functions
 
