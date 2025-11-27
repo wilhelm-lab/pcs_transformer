@@ -209,6 +209,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 nn.Identity()  # equivalent to tf "linear" == no activation
             )
             # sigmoid activation actually works better # TODO check
+            # self.final_activation = nn.Sigmoid()
         elif self.model_flavour == "observed":
             # multi-label multi-class classification problem
             self.final_activation = nn.Sigmoid()  # focuses on on 0s & 1s
