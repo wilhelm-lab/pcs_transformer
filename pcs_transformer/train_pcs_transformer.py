@@ -99,7 +99,7 @@ def train_n_validate(
         }
         if metric_list is not None:
             for met in metric_list:
-                eval_metrics_per_batch[f"val_{met}"] = 0.0
+                eval_metrics_per_batch[met] = 0.0
 
         # train one epoch
         # ---------------
@@ -205,20 +205,21 @@ def train_n_validate(
                         predicted_label=val_prediction,
                         actual_label=val_label,
                         eval_metrics_per_batch=eval_metrics_per_batch,
-                        metric_list=metric_list,
                         device=device,
-                        split="val",
                     )
 
         # at the end of the epoch, once report average metrics across epoch (divide summed means by # of batches)
         # TODO could use a table for logging: https://docs.wandb.ai/guides/track/log/log-tables/
         # convert 1D tensor to numpy - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-        eval_metrics_per_epoch = {
-            key: val / len(data.tensor_val_data)
-            if "val" in key
-            else val / len(data.tensor_train_data)
-            for key, val in eval_metrics_per_batch.items()
-        }
+        eval_metrics_per_epoch = {}
+        for key, val in eval_metrics_per_batch.items():
+            if key == "train_loss":
+                eval_metrics_per_epoch[key] = val / len(data.tensor_train_data)
+            elif key == "val_loss":
+                eval_metrics_per_epoch[key] = val / len(data.tensor_val_data)
+            else:
+                # the metrics for validation data
+                eval_metrics_per_epoch[f"val_{key}"] = val / len(data.tensor_val_data)
         eval_metrics_per_epoch["epoch"] = epoch
 
         if lr_scheduler == "ReduceLROnPlateau":
