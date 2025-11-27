@@ -7,7 +7,14 @@ Author: Ayla Schröder
 import torch
 import torch.nn as nn
 
-from .custom_losses import CosineLoss, KLMSELoss, RootCosineSimilarity, pre_loss_norm
+from .custom_losses import (
+    CosineLoss,
+    KLMSELoss,
+    RootCosineSimilarity,
+    UpscaledMAELoss,
+    UpscaledMSELoss,
+    pre_loss_norm,
+)
 
 
 def initialize_loss_criterion(
@@ -54,14 +61,21 @@ def initialize_loss_criterion(
         # 2 custom losses developed in MP25
         elif loss_name == "kl_mse_loss":
             # parameter values were optimized by Adrian, taken from "config_final_model.yaml": "KLMSELoss_02F100"
-            criterion = KLMSELoss(reduction=loss_reduction, kl_alpha=0.2, factor=100)
+            criterion = KLMSELoss(reduction=loss_reduction, kl_alpha=0.2, factor=1)
 
         elif loss_name == "root_cosine_similarity_loss":
             # info by Annette: "RootCosineSimilarity_05"
             criterion = RootCosineSimilarity(reduction=loss_reduction)
 
+        # custom loss, analogous to Gorshkov et al. 2024
         elif loss_name == "cosine_similarity_loss":
             criterion = CosineLoss(reduction=loss_reduction)
+
+        elif loss_name == "upscaled_mse_loss":
+            criterion = UpscaledMSELoss(reduction=loss_reduction, scale_factor=100.0)
+
+        elif loss_name == "upscaled_mae_loss":
+            criterion = UpscaledMAELoss(reduction=loss_reduction, scale_factor=100.0)
 
         # TODO add custom loss functions
 
@@ -137,7 +151,7 @@ def calc_loss(
         # all the other loss functions
         loss = criterion(prediction, label)
 
-    # filter losses to exclude worst percentile (loss_percentile_excl_from_mean)
+    # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
     if loss_percentile_excl_from_mean is not None:
         if criterion.reduction != "none":
             raise ValueError(

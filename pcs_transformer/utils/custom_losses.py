@@ -7,6 +7,82 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class UpscaledMSELoss(nn.Module):
+    """
+    Mean Squared Error (MSE) Loss with Upscaling applied beforehand.
+
+    Args:
+        reduction (str, optional): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss. Defaults to "mean".
+        scale_factor (float, optional): Factor by which to scale the prediction & label.
+            Defaults to 100.0.
+
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, scale_factor=100.0):
+        super().__init__()
+        self.mse_loss = nn.MSELoss(reduction=reduction)
+        self.scale_factor = scale_factor
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the upscaled MSE loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: Scaled MSE loss.
+        """
+        # scale first, then compute MSE
+        y_pred_sc = y_pred * self.scale_factor
+        y_true_sc = y_true * self.scale_factor
+        return self.mse_loss(y_pred_sc, y_true_sc)
+
+
+class UpscaledMAELoss(nn.Module):
+    """
+    Mean Absolute Error (MAE) Loss with Upscaling applied beforehand.
+
+    Args:
+        reduction (str, optional): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss. Defaults to "mean".
+        scale_factor (float, optional): Factor by which to scale the prediction & label.
+            Defaults to 100.0.
+
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, scale_factor=100.0):
+        super().__init__()
+        self.mae_loss = nn.L1Loss(reduction=reduction)
+        self.scale_factor = scale_factor
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the upscaled MAE loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: Scaled MAE loss.
+        """
+        # scale first, then compute MAE
+        y_pred_sc = y_pred * self.scale_factor
+        y_true_sc = y_true * self.scale_factor
+        return self.mae_loss(y_pred_sc, y_true_sc)
+
+
 class KLMSELoss(nn.Module):
     """
     A composite loss combining KL divergence and Mean Squared Error (MSE).
@@ -22,10 +98,10 @@ class KLMSELoss(nn.Module):
     Attributes:
         kldiv_loss (callable): Function for computing KL divergence.
         mse_loss (nn.MSELoss): Standard MSE loss instance.
-        alpha (float): Weighting factor for KL divergence.
-        factor (float): Scaling factor for the final loss.
+        kldiv_loss (float): Weighting factor for KL divergence.
+        mse_lossr (float): Scaling factor for the final loss.
 
-    Authors:
+    Authors:kldiv_lossmse_loss
         Adrian Hölzlwimmer
         Ayla Schröder
     """
@@ -45,14 +121,6 @@ class KLMSELoss(nn.Module):
         self.alpha = kl_alpha
         self.factor = factor
 
-    def get_alpha(self):
-        """Returns the current KL divergence weight."""
-        return self.alpha
-
-    def set_alpha(self, alpha):
-        """Updates the KL divergence weight."""
-        self.alpha = alpha
-
     def forward(self, y_pred, y_true):
         """
         Computes the weighted KL + MSE loss.
@@ -64,9 +132,14 @@ class KLMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-        loss1 = self.kldiv_loss(y_pred, y_true)
-        loss2 = self.mse_loss(y_pred, y_true)
-        return (self.alpha * loss1 + (1 - self.alpha) * loss2) * self.factor
+        # scale first, then compute losses
+        y_pred_sc = y_pred * self.scale_factor
+        y_true_sc = y_true * self.scale_factor
+
+        loss1 = self.kldiv_loss(y_pred_sc, y_true_sc)
+        loss2 = self.mse_loss(y_pred_sc, y_true_sc)
+
+        return self.alpha * loss1 + (1 - self.alpha) * loss2
 
 
 class CosineLoss(nn.Module):
