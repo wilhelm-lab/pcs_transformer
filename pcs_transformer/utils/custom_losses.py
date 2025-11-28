@@ -88,25 +88,20 @@ class KLMSELoss(nn.Module):
     A composite loss combining KL divergence and Mean Squared Error (MSE).
 
     The final loss is computed as:
-        loss = factor * (alpha * KL + (1 - alpha) * MSE)
+        loss = scale_factor * (alpha * KL + (1 - alpha) * MSE)
 
     Args:
+        reduction (str): loss reduction.
         kl_alpha (float, optional): Weight for KL divergence loss.
             Must be in [0, 1]. Defaults to 0.5.
-        factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
-
-    Attributes:
-        kldiv_loss (callable): Function for computing KL divergence.
-        mse_loss (nn.MSELoss): Standard MSE loss instance.
-        kldiv_loss (float): Weighting factor for KL divergence.
-        mse_lossr (float): Scaling factor for the final loss.
+        scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
 
     Authors:kldiv_lossmse_loss
         Adrian Hölzlwimmer
         Ayla Schröder
     """
 
-    def __init__(self, reduction, kl_alpha=0.5, factor=1):
+    def __init__(self, reduction, kl_alpha=0.5, scale_factor=100):
         super().__init__()
         self.reduction = reduction
         if self.reduction == "mean":
@@ -119,7 +114,7 @@ class KLMSELoss(nn.Module):
         )
         self.mse_loss = nn.MSELoss(reduction=self.reduction)
         self.alpha = kl_alpha
-        self.factor = factor
+        self.scale_factor = scale_factor
 
     def forward(self, y_pred, y_true):
         """

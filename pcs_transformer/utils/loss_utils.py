@@ -61,7 +61,9 @@ def initialize_loss_criterion(
         # 2 custom losses developed in MP25
         elif loss_name == "kl_mse_loss":
             # parameter values were optimized by Adrian, taken from "config_final_model.yaml": "KLMSELoss_02F100"
-            criterion = KLMSELoss(reduction=loss_reduction, kl_alpha=0.2, factor=1)
+            criterion = KLMSELoss(
+                reduction=loss_reduction, kl_alpha=0.2, scale_factor=100
+            )
 
         elif loss_name == "root_cosine_similarity_loss":
             # info by Annette: "RootCosineSimilarity_05"
