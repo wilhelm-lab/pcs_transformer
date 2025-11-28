@@ -8,12 +8,12 @@ import torch
 import torch.nn as nn
 
 from .custom_losses import (
+    AdjustedMAELoss,
+    AdjustedMSELoss,
     CosineLoss,
     EuclideanDistanceLoss,
     KLMSELoss,
     RootCosineSimilarity,
-    UpscaledMAELoss,
-    UpscaledMSELoss,
     pre_loss_norm,
 )
 
@@ -47,14 +47,18 @@ def initialize_loss_criterion(
         elif loss_name == "binary_cross_entropy_loss":
             criterion = nn.BCELoss(reduction=loss_reduction)
 
-        elif loss_name == "mean_squared_error_loss":
-            criterion = nn.MSELoss(reduction=loss_reduction)
+        elif loss_name == "mse_loss":
+            criterion = AdjustedMSELoss(
+                reduction=loss_reduction, scale_factor=1, masking=False
+            )
 
-        elif loss_name == "mean_absolute_error_loss":
-            criterion = nn.L1Loss(reduction=loss_reduction)
+        elif loss_name == "mae_loss":
+            criterion = AdjustedMAELoss(
+                reduction=loss_reduction, scale_factor=1, masking=False
+            )
 
-        elif loss_name == "cosine_embedding_loss":
-            criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
+        # elif loss_name == "cosine_embedding_loss":
+        #     criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
 
         elif loss_name == "euclidean_distance_loss":
             criterion = EuclideanDistanceLoss(reduction=loss_reduction)
@@ -75,10 +79,24 @@ def initialize_loss_criterion(
             criterion = CosineLoss(reduction=loss_reduction)
 
         elif loss_name == "upscaled_mse_loss":
-            criterion = UpscaledMSELoss(reduction=loss_reduction, scale_factor=100.0)
+            criterion = AdjustedMSELoss(
+                reduction=loss_reduction, scale_factor=100, masking=False
+            )
 
         elif loss_name == "upscaled_mae_loss":
-            criterion = UpscaledMAELoss(reduction=loss_reduction, scale_factor=100.0)
+            criterion = AdjustedMAELoss(
+                reduction=loss_reduction, scale_factor=100.0, masking=False
+            )
+
+        elif loss_name == "masked_mse_loss":
+            criterion = AdjustedMSELoss(
+                reduction=loss_reduction, scale_factor=1, masking=True
+            )
+
+        elif loss_name == "masked_mae_loss":
+            criterion = AdjustedMAELoss(
+                reduction=loss_reduction, scale_factor=1, masking=True
+            )
 
         # TODO add custom loss functions
 
@@ -126,19 +144,20 @@ def calc_loss(
     Author: Ayla Schröder
     """
     # some special cases for certain loss functions
-    # TODO add custom loss functions - if needed
-    if isinstance(criterion, nn.CosineEmbeddingLoss):
-        # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
-        target = torch.ones(
-            label.shape[0]
-        )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
-        loss = criterion(prediction, label, target)
-
-    elif isinstance(criterion, nn.CrossEntropyLoss):
+    if isinstance(criterion, nn.CrossEntropyLoss):
         # this is the dominant charge state case
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
+
+    # elif isinstance(criterion, nn.CosineEmbeddingLoss):
+    #     # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
+    #     target = torch.ones(
+    #         label.shape[0]
+    #     )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
+    #     # TODO pass device as argument
+    #     target = target.to(device)
+    #     loss = criterion(prediction, label, target)
 
     elif isinstance(criterion, KLMSELoss):
         # parameter values were optimized by Adrian, taken from "config_final_model.yaml":
@@ -150,9 +169,14 @@ def calc_loss(
         norm_pred_cs = pre_loss_norm(prediction, ntype="softmax")
         loss = criterion(norm_pred_cs, label)
 
+    # TODO add custom loss functions - if needed
+
     else:
         # all the other loss functions
         loss = criterion(prediction, label)
+
+    print(loss.shape, loss.dim())
+    print(loss)
 
     # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
     if loss_percentile_excl_from_mean is not None:

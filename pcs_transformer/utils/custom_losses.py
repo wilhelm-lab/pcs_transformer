@@ -25,24 +25,22 @@ class EuclideanDistanceLoss(nn.Module):
         Returns:
             torch.Tensor: euclidean distance loss.
         """
-        loss = self.euclid_loss(y_pred_sc, y_true_sc)
-        # the pairwise distance returns values per CS --> need to aggregate to a single val. per seq.
-        loss_per_seq = loss.mean(dim=1)
+        loss = self.euclid_loss(y_pred, y_true)
 
         # reduction across seq., per batch
         if self.reduction == "none":
-            return loss_per_seq
+            return loss
         elif self.reduction == "mean":
-            return loss_per_seq.mean()
+            return loss.mean()
         elif self.reduction == "sum":
-            return loss_per_seq.sum()
+            return loss.sum()
         else:
             raise ValueError(
                 f"{self.reduction} is not a proper value for the reduction argument. Use none, mean or sum."
             )
 
 
-class UpscaledMSELoss(nn.Module):
+class AdjustedMSELoss(nn.Module):
     """
     Mean Squared Error (MSE) Loss with Upscaling applied beforehand.
 
@@ -52,15 +50,17 @@ class UpscaledMSELoss(nn.Module):
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss. Defaults to "mean".
         scale_factor (float, optional): Factor by which to scale the prediction & label.
-            Defaults to 100.0.
+            Defaults to 1.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
 
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, scale_factor=100.0):
+    def __init__(self, reduction, scale_factor=1, masking=False):
         super().__init__()
         self.scale_factor = scale_factor
+        self.masking = masking
         self.reduction = reduction
         self.mse_loss = nn.MSELoss(reduction=self.reduction)
 
@@ -76,12 +76,28 @@ class UpscaledMSELoss(nn.Module):
             torch.Tensor: Scaled MSE loss.
         """
         # scale first, then compute MSE
-        y_pred_sc = y_pred * self.scale_factor
-        y_true_sc = y_true * self.scale_factor
-        return self.mse_loss(y_pred_sc, y_true_sc)
+        y_pred = y_pred * self.scale_factor
+        y_true = y_true * self.scale_factor
+
+        # apply mask: only keep entries where at least 1 of the 2 vectors has a value
+        if self.masking:
+            mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
+            y_pred = y_pred[mask]
+            y_true = y_true[mask]
+
+        loss = self.mse_loss(y_pred, y_true)
+
+        if self.reduction == "mean":
+            return loss
+        else:
+            # MSE w/ reduction = "none" returns just the squared errors
+            # --> need to calc. mean to get single value per seq.
+            loss_per_seq = loss.mean(dim=-1)
+
+        return loss_per_seq
 
 
-class UpscaledMAELoss(nn.Module):
+class AdjustedMAELoss(nn.Module):
     """
     Mean Absolute Error (MAE) Loss with Upscaling applied beforehand.
 
@@ -91,15 +107,18 @@ class UpscaledMAELoss(nn.Module):
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss. Defaults to "mean".
         scale_factor (float, optional): Factor by which to scale the prediction & label.
-            Defaults to 100.0.
+            Defaults to 1.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
+
 
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, scale_factor=100.0):
+    def __init__(self, reduction, scale_factor=1, masking=False):
         super().__init__()
         self.scale_factor = scale_factor
+        self.masking = masking
         self.reduction = reduction
         self.mae_loss = nn.L1Loss(reduction=self.reduction)
 
@@ -115,9 +134,25 @@ class UpscaledMAELoss(nn.Module):
             torch.Tensor: Scaled MAE loss.
         """
         # scale first, then compute MAE
-        y_pred_sc = y_pred * self.scale_factor
-        y_true_sc = y_true * self.scale_factor
-        return self.mae_loss(y_pred_sc, y_true_sc)
+        y_pred = y_pred * self.scale_factor
+        y_true = y_true * self.scale_factor
+
+        # apply mask: only keep entries where at least 1 of the 2 vectors has a value
+        if self.masking:
+            mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
+            y_pred = y_pred[mask]
+            y_true = y_true[mask]
+
+        loss = self.mae_loss(y_pred, y_true)
+
+        if self.reduction == "mean":
+            return loss
+        else:
+            # MAE w/ reduction = "none" returns just the absolute errors
+            # --> need to calc. mean to get single value per seq.
+            loss_per_seq = loss.mean(dim=-1)
+
+        return loss_per_seq
 
 
 class KLMSELoss(nn.Module):
@@ -164,14 +199,24 @@ class KLMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-        # scale first, then compute losses
-        y_pred_sc = y_pred * self.scale_factor
-        y_true_sc = y_true * self.scale_factor
 
-        loss1 = self.kldiv_loss(y_pred_sc, y_true_sc)
-        loss2 = self.mse_loss(y_pred_sc, y_true_sc)
+        loss_kl = self.kldiv_loss(y_pred, y_true)
 
-        return self.alpha * loss1 + (1 - self.alpha) * loss2
+        # for MSE: scale first, then compute loss
+        # y_pred_sc = y_pred * self.scale_factor
+        # y_true_sc = y_true * self.scale_factor
+        loss_m = self.mse_loss(y_pred, y_true)
+
+        print(loss_kl)
+        print(loss_m)
+
+        # combine the 2 losses - per CS
+        combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_m
+
+        # reduce to a single value per sequence
+        combi_loss = combi_loss.mean(dim=-1)
+
+        return combi_loss
 
 
 class CosineLoss(nn.Module):
