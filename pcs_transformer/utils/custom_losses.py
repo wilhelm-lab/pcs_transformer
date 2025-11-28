@@ -26,12 +26,16 @@ class EuclideanDistanceLoss(nn.Module):
             torch.Tensor: euclidean distance loss.
         """
         loss = self.euclid_loss(y_pred_sc, y_true_sc)
+        # the pairwise distance returns values per CS --> need to aggregate to a single val. per seq.
+        loss_per_seq = loss.mean(dim=1)
+
+        # reduction across seq., per batch
         if self.reduction == "none":
-            return loss
+            return loss_per_seq
         elif self.reduction == "mean":
-            return loss.mean()
+            return loss_per_seq.mean()
         elif self.reduction == "sum":
-            return loss.sum()
+            return loss_per_seq.sum()
         else:
             raise ValueError(
                 f"{self.reduction} is not a proper value for the reduction argument. Use none, mean or sum."
