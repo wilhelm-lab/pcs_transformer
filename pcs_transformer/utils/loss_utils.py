@@ -17,9 +17,22 @@ from .custom_losses import (
     pre_loss_norm,
 )
 
+available_losses = {
+    "cross_entropy_loss": nn.CrossEntropyLoss,
+    "binary_cross_entropy_loss": nn.BCELoss,
+    "mse_loss": AdjustedMSELoss,
+    "mae_loss": AdjustedMAELoss,
+    # "cosine_embedding_loss": nn.CosineEmbeddingLoss,
+    "euclidean_distance_loss": EuclideanDistanceLoss,
+    "kl_mse_loss": KLMSELoss,
+    "root_cosine_similarity_loss": RootCosineSimilarity,
+    "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
+    # TODO add more custom losses here
+}
+
 
 def initialize_loss_criterion(
-    loss_name: str, loss_reduction: str, model_flavour: str
+    loss_name: str, loss_params: str, model_flavour: str
 ) -> torch.nn.Module:
     """initialize loss criterion
 
@@ -27,7 +40,7 @@ def initialize_loss_criterion(
 
     Args:
         loss_name (str): name of the loss function to be used
-        loss_reduction (str): reduction method for the loss function
+        loss_params (dict): parameters for the loss function
         model_flavour (str): flavour of the model (dominant, observed, relative)
 
     Returns:
@@ -40,83 +53,19 @@ def initialize_loss_criterion(
     Author: Ayla Schröder
     """
 
-    if loss_name is not None:
-        if loss_name == "cross_entropy_loss":
-            criterion = nn.CrossEntropyLoss(reduction=loss_reduction)
+    if loss_name not in available_losses.keys() and loss_name is not note:
+        raise NotImplementedError(
+            f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses.keys().to_list())}"
+        )
 
-        elif loss_name == "binary_cross_entropy_loss":
-            criterion = nn.BCELoss(reduction=loss_reduction)
+    default_loss = "cross_entropy_loss"  # for dominant CS
+    if model_flavour == "observed":
+        default_loss = "binary_cross_entropy_loss"
+    elif model_flavour == "relative":
+        default_loss = "mse_loss"
 
-        elif loss_name == "mse_loss":
-            criterion = AdjustedMSELoss(
-                reduction=loss_reduction, scale_factor=1, masking=False
-            )
-
-        elif loss_name == "mae_loss":
-            criterion = AdjustedMAELoss(
-                reduction=loss_reduction, scale_factor=1, masking=False
-            )
-
-        # elif loss_name == "cosine_embedding_loss":
-        #     criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
-
-        elif loss_name == "euclidean_distance_loss":
-            criterion = EuclideanDistanceLoss(reduction=loss_reduction)
-
-        # 2 custom losses developed in MP25
-        elif loss_name == "kl_mse_loss":
-            # parameter values were optimized by Adrian, taken from "config_final_model.yaml": "KLMSELoss_02F100"
-            criterion = KLMSELoss(
-                reduction=loss_reduction, kl_alpha=0.2, scale_factor=100
-            )
-
-        elif loss_name == "root_cosine_similarity_loss":
-            # info by Annette: "RootCosineSimilarity_05"
-            criterion = RootCosineSimilarity(reduction=loss_reduction)
-
-        # custom loss, analogous to Gorshkov et al. 2024
-        elif loss_name == "cosine_similarity_loss":
-            criterion = CosineLoss(reduction=loss_reduction)
-
-        elif loss_name == "upscaled_mse_loss":
-            criterion = AdjustedMSELoss(
-                reduction=loss_reduction, scale_factor=100, masking=False
-            )
-
-        elif loss_name == "upscaled_mae_loss":
-            criterion = AdjustedMAELoss(
-                reduction=loss_reduction, scale_factor=100.0, masking=False
-            )
-
-        elif loss_name == "masked_mse_loss":
-            criterion = AdjustedMSELoss(
-                reduction=loss_reduction, scale_factor=1, masking=True
-            )
-
-        elif loss_name == "masked_mae_loss":
-            criterion = AdjustedMAELoss(
-                reduction=loss_reduction, scale_factor=1, masking=True
-            )
-
-        # TODO add custom loss functions
-
-        else:
-            raise NotImplementedError(
-                f"{loss_name} is not available as loss. Choose from: cross_entropy_loss, binary_cross_entropy_loss, "
-                "mean_squared_error_loss, mean_absolute_error_loss, cosine_embedding_loss, euclidean_distance_loss"
-            )
-    else:
-        # the 3 default cases for the 3 model flavours
-        if model_flavour == "dominant":
-            criterion = nn.CrossEntropyLoss(reduction=loss_reduction)
-        elif model_flavour == "observed":
-            criterion = nn.BCELoss(reduction=loss_reduction)
-        elif model_flavour == "relative":
-            criterion = nn.MSELoss(reduction=loss_reduction)
-        else:
-            raise ValueError(
-                f"you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'"
-            )
+    loss_class = available_losses.get(loss_name, default_loss)  # defaults to MSE
+    criterion = loss_class(**loss_params)
 
     return criterion
 

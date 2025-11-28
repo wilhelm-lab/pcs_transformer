@@ -313,13 +313,13 @@ def train_val_pipeline(hyperparameters):
             print(
                 f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.training['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
             )
+
+        # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
-            loss_name=config.training["loss_method"]
-            if "loss_method" in config.training.keys()
+            loss_name=config.loss["loss_method"]
+            if "loss_method" in config.loss
             else None,
-            loss_reduction="none"
-            if config.training["loss_percentile_excl_from_mean"]
-            else "mean",  # for training & validation, mean per batch
+            loss_params=config.loss["loss_params"],
             model_flavour=config.model["model_flavour"],
         )
 

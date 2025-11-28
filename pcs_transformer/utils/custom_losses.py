@@ -27,9 +27,10 @@ class EuclideanDistanceLoss(nn.Module):
         """
         loss = self.euclid_loss(y_pred, y_true)
 
-        # reduction across seq., per batch
         if self.reduction == "none":
+            # single value per sequence
             return loss
+        # reduction across seq., per batch
         elif self.reduction == "mean":
             return loss.mean()
         elif self.reduction == "sum":
@@ -81,6 +82,7 @@ class AdjustedMSELoss(nn.Module):
 
         # apply mask: only keep entries where at least 1 of the 2 vectors has a value
         if self.masking:
+            # TODO this needs fixing, rn returns empty tensors
             mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
             y_pred = y_pred[mask]
             y_true = y_true[mask]
@@ -139,6 +141,7 @@ class AdjustedMAELoss(nn.Module):
 
         # apply mask: only keep entries where at least 1 of the 2 vectors has a value
         if self.masking:
+            # TODO this needs fixing, rn returns empty tensors
             mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
             y_pred = y_pred[mask]
             y_true = y_true[mask]
