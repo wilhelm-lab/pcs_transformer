@@ -25,8 +25,9 @@ class UpscaledMSELoss(nn.Module):
 
     def __init__(self, reduction, scale_factor=100.0):
         super().__init__()
-        self.mse_loss = nn.MSELoss(reduction=reduction)
         self.scale_factor = scale_factor
+        self.reduction = reduction
+        self.mse_loss = nn.MSELoss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
         """
@@ -63,8 +64,9 @@ class UpscaledMAELoss(nn.Module):
 
     def __init__(self, reduction, scale_factor=100.0):
         super().__init__()
-        self.mae_loss = nn.L1Loss(reduction=reduction)
         self.scale_factor = scale_factor
+        self.reduction = reduction
+        self.mae_loss = nn.L1Loss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
         """
