@@ -7,6 +7,37 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+class EuclideanDistanceLoss(nn.Module):
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+        # no reduction -> per sequence output
+        self.euclid_loss = nn.PairwiseDistance(p=2)
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the euclidean distance loss and allows for reduction.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: euclidean distance loss.
+        """
+        loss = self.euclid_loss(y_pred_sc, y_true_sc)
+        if self.reduction == "none":
+            return loss
+        elif self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            raise ValueError(
+                f"{self.reduction} is not a proper value for the reduction argument. Use none, mean or sum."
+            )
+
+
 class UpscaledMSELoss(nn.Module):
     """
     Mean Squared Error (MSE) Loss with Upscaling applied beforehand.

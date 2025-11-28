@@ -9,6 +9,7 @@ import torch.nn as nn
 
 from .custom_losses import (
     CosineLoss,
+    EuclideanDistanceLoss,
     KLMSELoss,
     RootCosineSimilarity,
     UpscaledMAELoss,
@@ -56,7 +57,7 @@ def initialize_loss_criterion(
             criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
 
         elif loss_name == "euclidean_distance_loss":
-            criterion = nn.PairwiseDistance(p=2)
+            criterion = EuclideanDistanceLoss(reduction=loss_reduction)
 
         # 2 custom losses developed in MP25
         elif loss_name == "kl_mse_loss":
