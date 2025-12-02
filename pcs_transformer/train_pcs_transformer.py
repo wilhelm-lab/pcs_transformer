@@ -34,6 +34,11 @@ from pcs_transformer.utils import (
     model_summary_n_graph,
 )
 
+available_lr_scheduler = {
+    "ReduceLROnPlateau": optim.lr_scheduler.ReduceLROnPlateau,
+    "CyclicLR": optim.lr_scheduler.CyclicLR,
+}
+
 
 def train_n_validate(
     pcs_transformer_encoder,
@@ -43,47 +48,25 @@ def train_n_validate(
     metadata_col_list,
     optimizer,
     criterion,
-    number_of_epochs,
-    metric_list,
     loss_percentile_excl_from_mean,
-    early_stopper_patience,
-    early_stopper_min_delta,
-    lr_scheduler,
-    lr_scheduler_factor,
-    lr_scheduler_patience,
-    lr_scheduler_min_lr,
-    lr_scheduler_base_lr,
-    lr_scheduler_max_lr,
-    lr_scheduler_step_size_up,
+    training_kwargs,
 ):
     # automatically log development of gradients & parameters
     wandb.watch(pcs_transformer_encoder, log="all")
 
-    # Learning rate scheduler  -  TODO try out other LR schedulers & try warm-up LR
-    if lr_scheduler == "ReduceLROnPlateau":
-        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer,
-            factor=lr_scheduler_factor,
-            patience=lr_scheduler_patience,
-            min_lr=lr_scheduler_min_lr,
+    # define Learning rate scheduler - default is ReduceLROnPlateau
+    # TODO try out other LR schedulers & try warm-up LR
+    if training_kwargs["lr_scheduler"] not in available_lr_scheduler.keys():
+        raise NotImplementedError(
+            f"{training_kwargs['lr_scheduler']} not supported. Choose from: {', '.join(available_lr_scheduler.keys().to_list())}"
         )
-    elif lr_scheduler == "CyclicLR":
-        scheduler = optim.lr_scheduler.CyclicLR(
-            optimizer,
-            base_lr=lr_scheduler_base_lr,
-            max_lr=lr_scheduler_max_lr,
-            # step_size_up=math.ceil(len(data.tensor_train_data)/2),   # half the # of batches of an epoch (rounded up) LR increases
-            step_size_up=lr_scheduler_step_size_up,
-        )
-    else:
-        raise ValueError(
-            f"{lr_scheduler} not supported. Use one of: ReduceLROnPlateau, CyclicLR"
-        )
+    scheduler_class = available_lr_scheduler.get(
+        training_kwargs["lr_scheduler"], "ReduceLROnPlateau"
+    )
+    scheduler = scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
 
     # early stopper is evaluated on average validation loss after each epoch
-    early_stopper = EarlyStopper(
-        patience=early_stopper_patience, min_delta=early_stopper_min_delta
-    )
+    early_stopper = EarlyStopper(**training_kwargs["early_stopper"])
 
     # tracks step counts across epochs & batches
     train_step_count = 0
@@ -91,14 +74,14 @@ def train_n_validate(
     eval_metrics_across_epochs = []
 
     # iterate through epochs, tqdm creates status bar
-    for epoch in tqdm(range(number_of_epochs)):
+    for epoch in tqdm(range(training_kwargs["number_of_epochs"])):
         # mean values per batch are collected & later agg. per epoch
         eval_metrics_per_batch = {
             "val_loss": 0.0,
             "train_loss": 0.0,
         }
-        if metric_list is not None:
-            for met in metric_list:
+        if training_kwargs["metric_list"] is not None:
+            for met in training_kwargs["metric_list"]:
                 eval_metrics_per_batch[met] = 0.0
 
         # train one epoch
@@ -157,7 +140,7 @@ def train_n_validate(
                 "train_step": train_step_count,
                 "train_loss_per_batch": train_loss.item(),  # mean training loss of all sequences per batch
             }
-            if lr_scheduler == "CyclicLR":
+            if training_kwargs["lr_scheduler"] == "CyclicLR":
                 # LR adjusted after each training batch - thus also log batch-wise
                 scheduler.step()
                 training_logging["current_lr"] = scheduler.get_last_lr()[
@@ -200,7 +183,7 @@ def train_n_validate(
                 ).item()
 
                 # calc & collect more eval metrics per batch
-                if metric_list is not None:
+                if training_kwargs["metric_list"] is not None:
                     eval_metrics_per_batch = apply_eval_metrics_batchwise(
                         predicted_label=val_prediction,
                         actual_label=val_label,
@@ -222,7 +205,7 @@ def train_n_validate(
                 eval_metrics_per_epoch[f"val_{key}"] = val / len(data.tensor_val_data)
         eval_metrics_per_epoch["epoch"] = epoch
 
-        if lr_scheduler == "ReduceLROnPlateau":
+        if training_kwargs["lr_scheduler"] == "ReduceLROnPlateau":
             # Learning rate adjusted based on behaviour of validation loss - once per epoch
             scheduler.step(eval_metrics_per_epoch["val_loss"])
             eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0][
@@ -292,7 +275,6 @@ def train_val_pipeline(hyperparameters):
             tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
                 tmp_batch, config.data["model_features"], device
             )
-
             tmp_input_data = [
                 tmp_batch[config.data["sequence_column"]].to(
                     device
@@ -309,9 +291,9 @@ def train_val_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        if config.training["loss_percentile_excl_from_mean"] is not None:
+        if config.loss["loss_percentile_excl_from_mean"] is not None:
             print(
-                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.training['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
+                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.loss['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
             )
 
         # TODO improve code: get the loss_params & add reduction="none" if not already in it
@@ -335,7 +317,10 @@ def train_val_pipeline(hyperparameters):
             metadata_col_list=config.data["model_features"],
             optimizer=optimizer,
             criterion=criterion,
-            **{k: v for k, v in config.training.items() if k != "loss_method"},
+            loss_percentile_excl_from_mean=config.loss[
+                "loss_percentile_excl_from_mean"
+            ],
+            training_kwargs=config.training,
         )
 
         # save the eval metrics (csv cause 1 row per epoch)
@@ -350,15 +335,6 @@ def train_val_pipeline(hyperparameters):
             pcs_transformer_encoder.state_dict(),
             Path(config.general["output_dir"]) / "trained_pcs_model_state_dict.pt",
         )
-
-        # # model ONNX export & save to wandb
-        # torch.onnx.export(
-        #     pcs_transformer_encoder,
-        #     tmp_input_data,  # dummy input
-        #     Path(config.general["output_dir"]) / "trained_pcs_model.onnx",
-        #     opset_version=20,  # higher operator set versions "may remove unnecessary details" (info from wandb support)
-        # )
-        # wandb.save(Path(config.general["output_dir"]) / "trained_pcs_model.onnx")
 
         wandb.finish()
         if wandb.run is not None:
