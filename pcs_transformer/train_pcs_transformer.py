@@ -193,82 +193,6 @@ def _compute_epoch_metrics(
     return eval_metrics_per_epoch
 
 
-def train_n_validate(
-    pcs_transformer_encoder,
-    data,
-    data_column_kwargs,
-    optimizer,
-    criterion,
-    loss_percentile_excl_from_mean,
-    training_kwargs,
-):
-    wandb.watch(pcs_transformer_encoder, log="all")
-
-    scheduler = _init_scheduler(optimizer, training_kwargs)
-    early_stopper = EarlyStopper(**training_kwargs["early_stopper"])
-
-    train_step_count = 0
-    eval_metrics_across_epochs = []
-
-    for epoch in tqdm(range(training_kwargs["number_of_epochs"])):
-        # Train
-        train_loss_sum, train_step_count = _train_one_epoch(
-            model=pcs_transformer_encoder,
-            train_loader=data.tensor_train_data,
-            data_column_kwargs=data_column_kwargs,
-            optimizer=optimizer,
-            criterion=criterion,
-            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
-            scheduler=scheduler,
-            training_kwargs=training_kwargs,
-            device=device,
-            train_step_count_start=train_step_count,
-        )
-
-        # Validate
-        val_loss_sum, eval_metrics_per_batch = _validate_one_epoch(
-            model=pcs_transformer_encoder,
-            val_loader=data.tensor_val_data,
-            data_column_kwargs=data_column_kwargs,
-            criterion=criterion,
-            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
-            training_kwargs=training_kwargs,
-            device=device,
-        )
-
-        # Aggregate metrics
-        eval_metrics_per_epoch = _compute_epoch_metrics(
-            train_loss_sum,
-            val_loss_sum,
-            train_loader_len=len(data.tensor_train_data),
-            val_loader_len=len(data.tensor_val_data),
-            eval_metrics_per_batch=eval_metrics_per_batch,
-        )
-        eval_metrics_per_epoch["epoch"] = epoch
-
-        # Scheduler step for ReduceLROnPlateau
-        if training_kwargs["lr_scheduler"] == "ReduceLROnPlateau":
-            scheduler.step(eval_metrics_per_epoch["val_loss"])
-            eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0][
-                "lr"
-            ]
-
-        wandb.log(eval_metrics_per_epoch)
-        eval_metrics_across_epochs.append(eval_metrics_per_epoch)
-
-        if early_stopper.early_stop(
-            eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
-        ):
-            break
-
-    # restore best model if available
-    best_model_state = early_stopper.best_model_state
-    if best_model_state is not None:
-        pcs_transformer_encoder.load_state_dict(best_model_state)
-
-    return pcs_transformer_encoder, eval_metrics_across_epochs
-
-
 def train_val_pipeline(hyperparameters):
     """wandb training & validation pipeline
 
@@ -354,17 +278,73 @@ def train_val_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        pcs_transformer_encoder, eval_metrics_across_epochs = train_n_validate(
-            pcs_transformer_encoder=pcs_transformer_encoder,
-            data=data,  # this contains train & val dataloaders incl. metadata
-            data_column_kwargs=config.shared_of_data_n_training,
-            optimizer=optimizer,
-            criterion=criterion,
-            loss_percentile_excl_from_mean=config.loss[
-                "loss_percentile_excl_from_mean"
-            ],
-            training_kwargs=config.training,
-        )
+        wandb.watch(pcs_transformer_encoder, log="all")
+
+        scheduler = _init_scheduler(optimizer, config.training)
+        early_stopper = EarlyStopper(**config.training["early_stopper"])
+
+        train_step_count = 0
+        eval_metrics_across_epochs = []
+
+        for epoch in tqdm(range(config.training["number_of_epochs"])):
+            # Train
+            train_loss_sum, train_step_count = _train_one_epoch(
+                model=pcs_transformer_encoder,
+                train_loader=data.tensor_train_data,
+                data_column_kwargs=config.shared_of_data_n_training,
+                optimizer=optimizer,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=config.loss[
+                    "loss_percentile_excl_from_mean"
+                ],
+                scheduler=scheduler,
+                training_kwargs=config.training,
+                device=device,
+                train_step_count_start=train_step_count,
+            )
+
+            # Validate
+            val_loss_sum, eval_metrics_per_batch = _validate_one_epoch(
+                model=pcs_transformer_encoder,
+                val_loader=data.tensor_val_data,
+                data_column_kwargs=config.shared_of_data_n_training,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=config.loss[
+                    "loss_percentile_excl_from_mean"
+                ],
+                training_kwargs=config.training,
+                device=device,
+            )
+
+            # Aggregate metrics
+            eval_metrics_per_epoch = _compute_epoch_metrics(
+                train_loss_sum,
+                val_loss_sum,
+                train_loader_len=len(data.tensor_train_data),
+                val_loader_len=len(data.tensor_val_data),
+                eval_metrics_per_batch=eval_metrics_per_batch,
+            )
+            eval_metrics_per_epoch["epoch"] = epoch
+
+            # Scheduler step for ReduceLROnPlateau
+            if config.training["lr_scheduler"] == "ReduceLROnPlateau":
+                scheduler.step(eval_metrics_per_epoch["val_loss"])
+                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[
+                    0
+                ]["lr"]
+
+            wandb.log(eval_metrics_per_epoch)
+            eval_metrics_across_epochs.append(eval_metrics_per_epoch)
+
+            if early_stopper.early_stop(
+                eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
+            ):
+                break
+
+        # restore best model if available
+        best_model_state = early_stopper.best_model_state
+        if best_model_state is not None:
+            pcs_transformer_encoder.load_state_dict(best_model_state)
 
         # save the eval metrics (csv cause 1 row per epoch)
         eval_metrics_df = pd.DataFrame(eval_metrics_across_epochs)
