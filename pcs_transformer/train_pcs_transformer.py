@@ -193,6 +193,39 @@ def _compute_epoch_metrics(
     return eval_metrics_per_epoch
 
 
+def _get_data(config, device):
+    # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+    data = ChargeStateDataset(
+        **config.data,
+        **config.shared_of_data_n_training,
+        **config.shared_of_data_n_model,
+    )
+
+    # create example data
+    # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+    tmp_batch = next(iter(data.tensor_train_data))
+
+    if config.shared_of_data_n_training["model_features"] is None:
+        tmp_input_data = (
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(device),
+        )  # first input to model forward call: 1 batch of encoded seq.
+    else:
+        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+        tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
+            tmp_batch, config.shared_of_data_n_training["model_features"], device
+        )
+        tmp_input_data = [
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
+                device
+            ),  # first input to model forward call: 1 batch of encoded seq.
+            # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+            tmp_scalar_meta,
+            tmp_cat_meta,
+        ]
+
+    return data, tmp_input_data
+
+
 def train_val_pipeline(hyperparameters):
     """wandb training & validation pipeline
 
@@ -213,46 +246,17 @@ def train_val_pipeline(hyperparameters):
         # access all hyperparameters through wandb.config, so logging matches execution!
         config = wandb.config
 
-        # get & prep data
-        # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
-        data = ChargeStateDataset(
-            **config.data,
-            **config.shared_of_data_n_training,
-            **config.shared_of_data_n_model,
-        )
+        # initialize charge dataset class and create example data
+        data, tmp_input_data = _get_data(config, device)
 
-        # initialize a transformer-encoder instance, includes embedding, positional encoding,
-        # several encoder layers & meta data encoding
+        # initialize a transformer-encoder instance
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
             **config.shared_of_data_n_model,
         )
         pcs_transformer_encoder.to(device)  # send the model to device
 
-        # create model summary table & model graph
-        # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
-        tmp_batch = next(iter(data.tensor_train_data))
-
-        if config.shared_of_data_n_training["model_features"] is None:
-            tmp_input_data = (
-                tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
-                    device
-                ),
-            )  # first input to model forward call: 1 batch of encoded seq.
-        else:
-            # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
-            tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
-                tmp_batch, config.shared_of_data_n_training["model_features"], device
-            )
-            tmp_input_data = [
-                tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
-                    device
-                ),  # first input to model forward call: 1 batch of encoded seq.
-                # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
-                tmp_scalar_meta,
-                tmp_cat_meta,
-            ]
-
+        # create model summary table & model graph (needs example data)
         model_summary_n_graph(
             pcs_transformer_encoder,
             tmp_input_data,
@@ -264,7 +268,6 @@ def train_val_pipeline(hyperparameters):
             print(
                 f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.loss['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
             )
-
         # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
             loss_name=config.loss["loss_method"]
@@ -278,11 +281,9 @@ def train_val_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        wandb.watch(pcs_transformer_encoder, log="all")
-
         scheduler = _init_scheduler(optimizer, config.training)
         early_stopper = EarlyStopper(**config.training["early_stopper"])
-
+        wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
         eval_metrics_across_epochs = []
 
@@ -302,7 +303,6 @@ def train_val_pipeline(hyperparameters):
                 device=device,
                 train_step_count_start=train_step_count,
             )
-
             # Validate
             val_loss_sum, eval_metrics_per_batch = _validate_one_epoch(
                 model=pcs_transformer_encoder,
@@ -315,7 +315,6 @@ def train_val_pipeline(hyperparameters):
                 training_kwargs=config.training,
                 device=device,
             )
-
             # Aggregate metrics
             eval_metrics_per_epoch = _compute_epoch_metrics(
                 train_loss_sum,
