@@ -8,6 +8,7 @@ import torch
 import torch.nn as nn
 
 from .custom_losses import (
+    AdjustedKLDivLoss,
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
@@ -19,11 +20,12 @@ from .custom_losses import (
 
 available_losses = {
     "cross_entropy_loss": nn.CrossEntropyLoss,  # for dom. CS
-    "binary_cross_entropy_loss": nn.BCELoss,  # for obs. CSs
+    "binary_cross_entropy_loss": nn.BCELoss,  # for obs. CSs, TODO not yet tried
     "mse_loss": AdjustedMSELoss,
     "mae_loss": AdjustedMAELoss,
     # "cosine_embedding_loss": nn.CosineEmbeddingLoss,
     "euclidean_distance_loss": EuclideanDistanceLoss,
+    "kl_div_loss": AdjustedKLDivLoss,
     "kl_mse_loss": KLMSELoss,
     "root_cosine_similarity_loss": RootCosineSimilarity,
     "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
@@ -64,8 +66,9 @@ def initialize_loss_criterion(
     elif model_flavour == "relative":
         default_loss = "mse_loss"
 
-    loss_class = available_losses.get(loss_name, default_loss)  # defaults to MSE
+    loss_class = available_losses.get(loss_name, default_loss)
     criterion = loss_class(**loss_params)
+    print(f"Chosen loss: {loss_class.__name__}")
 
     return criterion
 

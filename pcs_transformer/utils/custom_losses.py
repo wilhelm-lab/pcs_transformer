@@ -158,6 +158,30 @@ class AdjustedMAELoss(nn.Module):
         return loss_per_seq
 
 
+class AdjustedKLDivLoss(nn.Module):
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+
+        if self.reduction == "mean":
+            self._kldiv_module = nn.KLDivLoss(reduction="batchmean")
+        else:
+            self._kldiv_module = nn.KLDivLoss(reduction=self.reduction)
+        # wrapper that applies log_softmax to predictions before KLDivLoss
+        self.kldiv_loss = lambda predictions, true_label: self._kldiv_module(
+            F.log_softmax(predictions, dim=1), true_label
+        )
+
+    def forward(self, y_pred, y_true):
+        loss_kl = self.kldiv_loss(y_pred, y_true)
+
+        if self.reduction == "none":
+            # KL output is 2D in case no reduction - need to reduce charge dimension
+            loss_kl = loss_kl.mean(dim=-1)
+
+        return loss_kl
+
+
 class KLMSELoss(nn.Module):
     """
     A composite loss combining KL divergence and Mean Squared Error (MSE).
@@ -176,20 +200,16 @@ class KLMSELoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, kl_alpha=0.5, scale_factor=100):
+    def __init__(self, reduction, kl_alpha=0.2, scale_factor=1):
         super().__init__()
         self.reduction = reduction
-        if self.reduction == "mean":
-            self._kldiv_module = nn.KLDivLoss(reduction="batchmean")
-        else:
-            self._kldiv_module = nn.KLDivLoss(reduction=self.reduction)
-        # wrapper that applies log_softmax to predictions before KLDivLoss
-        self.kldiv_loss = lambda predictions, true_label: self._kldiv_module(
-            F.log_softmax(predictions, dim=1), true_label
-        )
-        self.mse_loss = nn.MSELoss(reduction=self.reduction)
         self.alpha = kl_alpha
         self.scale_factor = scale_factor
+
+        self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
+        self.mse_loss = AdjustedMSELoss(
+            reduction=self.reduction, scale_factor=self.scale_factor, masking=False
+        )
 
     def forward(self, y_pred, y_true):
         """
@@ -202,22 +222,16 @@ class KLMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-
+        loss_m = self.mse_loss(y_pred, y_true)
         loss_kl = self.kldiv_loss(y_pred, y_true)
 
-        # for MSE: scale first, then compute loss
-        # y_pred_sc = y_pred * self.scale_factor
-        # y_true_sc = y_true * self.scale_factor
-        loss_m = self.mse_loss(y_pred, y_true)
+        # print("kl:", loss_kl.shape, loss_kl.dim())
+        # print(loss_kl)
+        # print("mse:", loss_m.shape, loss_m.dim())
+        # print(loss_m)
 
-        print(loss_kl)
-        print(loss_m)
-
-        # combine the 2 losses - per CS
+        # combine the 2 losses
         combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_m
-
-        # reduce to a single value per sequence
-        combi_loss = combi_loss.mean(dim=-1)
 
         return combi_loss
 
