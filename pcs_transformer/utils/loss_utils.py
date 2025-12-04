@@ -18,8 +18,8 @@ from .custom_losses import (
 )
 
 available_losses = {
-    "cross_entropy_loss": nn.CrossEntropyLoss,
-    "binary_cross_entropy_loss": nn.BCELoss,
+    "cross_entropy_loss": nn.CrossEntropyLoss,  # for dom. CS
+    "binary_cross_entropy_loss": nn.BCELoss,  # for obs. CSs
     "mse_loss": AdjustedMSELoss,
     "mae_loss": AdjustedMAELoss,
     # "cosine_embedding_loss": nn.CosineEmbeddingLoss,
@@ -124,8 +124,9 @@ def calc_loss(
         # all the other loss functions
         loss = criterion(prediction, label)
 
-    print(loss.shape, loss.dim())
-    print(loss)
+    # TODO remove again
+    # print(loss.shape, loss.dim())
+    # print(loss)
 
     # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
     if loss_percentile_excl_from_mean is not None:
