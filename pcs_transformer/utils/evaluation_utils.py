@@ -6,6 +6,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from torchmetrics.classification import (
     BinaryMatthewsCorrCoef,
@@ -23,137 +24,29 @@ from torchmetrics.classification import (
     MultilabelRecall,
     MultilabelSpecificity,
 )
-from torchmetrics.regression import JensenShannonDivergence, PearsonCorrCoef
+from torchmetrics.regression import PearsonCorrCoef
+
+from .custom_losses import (
+    AdjustedKLDivLoss,
+    AdjustedMAELoss,
+    AdjustedMSELoss,
+    CosineLoss,
+    EuclideanDistanceLoss,
+    RootCosineSimilarity,
+)
 
 
-# dlomix' adjusted_mean_squared_error & adjusted_mean_absolute_error don't allow calculation per sequence
-# the 2 methods below are more efficient re-implementations of these 2 metrics - no reduction is applied
-# TODO integrate reduction parameter
-def masked_mean_squared_error(
-    predicted_label: torch.Tensor, actual_label: torch.Tensor
-) -> torch.Tensor:
-    """more efficient re-implementation of dlomix' adjusted_mean_squared_error, but per sequence (no reduction)
+class EuclideanSimilarity(nn.Module):
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+        # no reduction -> per sequence output
+        self.euclid_dist = EuclideanDistanceLoss(reduction=reduction)
 
-    For two vectors, compute the squared errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
-
-    Args:
-        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
-        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
-
-    Returns:
-        torch.Tensor: sequence-wise masked mean squared error, shape: (batchsize,)
-
-    Author:
-        Ayla Schröder
-    """
-    # Calculate squared errors
-    squared_errors = F.mse_loss(predicted_label, actual_label, reduction="none")
-
-    # Create a mask for elements that are not both zero
-    # for torch you can use numpy logic!
-    zero_mask = (predicted_label != 0) & (actual_label != 0)
-
-    # Apply the mask to ignore zero entries in mean calculation
-    masked_errors = squared_errors * zero_mask
-    count_non_zero = zero_mask.sum(dim=1)
-
-    masked_mean_squared_error = masked_errors.sum(dim=1) / (
-        count_non_zero + 1e-8
-    )  # Avoid division by zero
-
-    return masked_mean_squared_error
-
-
-def masked_mean_absolute_error(
-    predicted_label: torch.Tensor, actual_label: torch.Tensor
-) -> torch.Tensor:
-    """more efficient re-implementation of dlomix' adjusted_mean_absolute_error, but per sequence (no reduction)
-
-    For two vectors, compute the absolute errors (using the torch function w/o reduction), then mask those components that are 0 in both vectors and calc. mean for adjusted vector.
-
-    Args:
-        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
-        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
-
-    Returns:
-        torch.Tensor: sequence-wise masked mean absolute error, shape: (batchsize,)
-
-    Author:
-        Ayla Schröder
-    """
-    # Calculate absolute errors
-    abs_errors = F.l1_loss(predicted_label, actual_label, reduction="none")
-
-    # Create a mask for elements that are not both zero
-    # for torch you can use numpy logic!
-    zero_mask = (predicted_label != 0) & (actual_label != 0)
-
-    # Apply the mask to ignore zero entries in mean calculation
-    masked_errors = abs_errors * zero_mask
-    count_non_zero = zero_mask.sum(dim=1)
-
-    masked_mean_absolute_error = masked_errors.sum(dim=1) / (
-        count_non_zero + 1e-8
-    )  # Avoid division by zero
-
-    return masked_mean_absolute_error
-
-
-def upscaled_mean_absolute_error(
-    predicted_label: torch.Tensor, actual_label: torch.Tensor, scale_factor=100.0
-) -> torch.Tensor:
-    """Upscaled Mean Absolute Error (MAE) calculation.
-
-    This function computes the Mean Absolute Error (MAE) between the predicted and actual labels after scaling both by a specified factor.
-
-    Args:
-        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
-        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
-        scale_factor (float, optional): Factor by which to scale the prediction & label. Defaults to 100.0.
-
-    Returns:
-        torch.Tensor: sequence-wise upscaled mean absolute error, shape: (batchsize,)
-    """
-    # Scale predictions and actual labels
-    predicted_label_sc = predicted_label * scale_factor
-    actual_label_sc = actual_label * scale_factor
-
-    # Calculate absolute errors
-    abs_errors = F.l1_loss(predicted_label_sc, actual_label_sc, reduction="none")
-
-    # Calculate mean absolute error per sequence
-    upscaled_mae = torch.mean(abs_errors, dim=1)
-
-    return upscaled_mae
-
-
-def upscaled_mean_squared_error(
-    predicted_label: torch.Tensor, actual_label: torch.Tensor, scale_factor=100.0
-) -> torch.Tensor:
-    """Upscaled Mean Squared Error (MSE) calculation.
-
-    This function computes the Mean Squared Error (MSE) between the predicted and actual labels after scaling both by a specified factor.
-
-    Args:
-        predicted_label (torch.Tensor): batch of predicted labels, shape: (batchsize, label vector size)
-        actual_label (torch.Tensor): batch of actual labels, shape: (batchsize, label vector size)
-        scale_factor (float, optional): Factor by which to scale the prediction & label. Defaults to 100.0.
-
-    Returns:
-        torch.Tensor: sequence-wise upscaled mean squared error, shape: (batchsize,)
-    """
-
-    # Scale predictions and actual labels
-    predicted_label_sc = predicted_label * scale_factor
-    actual_label_sc = actual_label * scale_factor
-
-    # Calculate squared errors
-    squared_errors = F.mse_loss(predicted_label_sc, actual_label_sc, reduction="none")
-
-    # Calculate mean squared error per sequence
-    upscaled_mse = torch.mean(squared_errors, dim=1)
-
-    return upscaled_mse
+    def forward(self, y_pred, y_true):
+        euclid_distance = self.euclid_dist(y_pred, y_true)
+        euclid_similarity = 1 - euclid_distance / np.sqrt(2)
+        return euclid_similarity
 
 
 def spectral_distance(y_true, y_pred):
@@ -200,54 +93,6 @@ def spectral_angle(y_true, y_pred):
     return 1 - spectral_distance(y_true, y_pred)
 
 
-def masked_spectral_distance(y_true, y_pred):
-    """Masked spectral distance metric.
-
-    Function copied from dlomix, but adjusted to work with our CSD vectors
-
-    Calculates the masked spectral distance between true and predicted intensity vectors.
-    The masked spectral distance is a metric for comparing the similarity between two intensity vectors.
-
-    Masked, normalized spectral angles between true and pred vectors
-
-    > arccos(1*1 + 0*0) = 0 -> SL = 0 -> high correlation
-
-    > arccos(0*1 + 1*0) = pi/2 -> SL = 1 -> low correlation
-
-    """
-
-    # Cast to float32
-    y_true = y_true.float()
-    y_pred = y_pred.float()
-
-    # Small epsilon for numerical stability
-    eps = torch.finfo(torch.float32).eps
-
-    # Masked vectors
-    pred_masked = ((y_true + 1) * y_pred) / (y_true + 1 + eps)
-    true_masked = ((y_true + 1) * y_true) / (y_true + 1 + eps)
-
-    # L2-normalized vectors
-    pred_norm = torch.nn.functional.normalize(pred_masked + eps, p=2, dim=-1)
-    true_norm = torch.nn.functional.normalize(true_masked + eps, p=2, dim=-1)
-
-    # Dot product
-    product = torch.sum(pred_norm * true_norm, dim=1)
-
-    # Clip to valid arccos range
-    product = torch.clamp(product, -1.0 + eps, 1.0 - eps)
-
-    # Spectral angle
-    arccos = torch.acos(product)
-
-    # Return normalized distance
-    return 2 * arccos / np.pi
-
-
-def masked_spectral_angle(y_true, y_pred):
-    return 1 - masked_spectral_distance(y_true, y_pred)
-
-
 def apply_eval_metrics_per_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
@@ -269,22 +114,23 @@ def apply_eval_metrics_per_seq(
     Author: Ayla Schröder
     """
 
-    # returns 1 value per sequence
-    euclid_dist = F.pairwise_distance(predicted_label, actual_label, p=2)
     if "euclid_dist" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["euclid_dist"].append(euclid_dist)
+        ed = EuclideanDistanceLoss(reduction="none").to(device)
+        eval_metrics_per_seq["euclid_dist"].append(ed(predicted_label, actual_label))
     if "euclid_sim" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["euclid_sim"].append(1 - euclid_dist / np.sqrt(2))
-
+        es = EuclideanSimilarity(reduction="none").to(device)
+        eval_metrics_per_seq["euclid_sim"].append(es(predicted_label, actual_label))
     if "cosine_sim" in eval_metrics_per_seq.keys():
-        # Output of model (csd_prediction) has shape (batch_size, nr_of_charge_states) --> dim=1
-        # cause last step of model is calculating mean across seq.
         # cosine similarity of 1 == the same, 0 == orthogonal, -1 == inverse direction
-        # returns 1 value per sequence
+        cos = CosineLoss(reduction="none").to(device)
         eval_metrics_per_seq["cosine_sim"].append(
-            F.cosine_similarity(predicted_label, actual_label, dim=1)
+            cos(predicted_label, actual_label)
         )  # (used by Gorshkov as loss & metric)
-
+    if "root_cosine_sim" in eval_metrics_per_seq.keys():
+        rcs = RootCosineSimilarity(reduction="none").to(device)
+        eval_metrics_per_seq["root_cosine_sim"].append(
+            rcs(predicted_label, actual_label)
+        )
     if "cross_entropy" in eval_metrics_per_seq.keys():
         # reduction "none" returns 1 value per sequence
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
@@ -292,89 +138,53 @@ def apply_eval_metrics_per_seq(
         eval_metrics_per_seq["cross_entropy"].append(
             F.cross_entropy(predicted_label, class_indices, reduction="none")
         )
-
-    # MAE & MSE: reduction "mean" returns single value for the whole batch ('mean': the sum of the output will be divided by the number of elements in the output)
-    # reduction "none" returns a value for each charge state per sequence in the batch --> need to calc mean
+        # TODO consider using nn.CrossEntropyLoss(reduction="none"),  # not now, cause doesn't make sense for CSD vectors
     if "mae" in eval_metrics_per_seq.keys():
+        mae = AdjustedMAELoss(reduction="none").to(device)
         eval_metrics_per_seq["mae"].append(
-            torch.mean(
-                F.l1_loss(predicted_label, actual_label, reduction="none"), dim=1
-            )
+            mae(predicted_label, actual_label)
         )  # - suggested by MW
-
     if "mse" in eval_metrics_per_seq.keys():
+        mse = AdjustedMSELoss(reduction="none").to(device)
         eval_metrics_per_seq["mse"].append(
-            torch.mean(
-                F.mse_loss(predicted_label, actual_label, reduction="none"), dim=1
-            )
+            mse(predicted_label, actual_label)
         )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
-
     if "masked_mae" in eval_metrics_per_seq.keys():
         # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
-        eval_metrics_per_seq["masked_mae"].append(
-            masked_mean_absolute_error(predicted_label, actual_label)
-        )
-
+        mmae = AdjustedMAELoss(reduction="none", masking=True).to(device)
+        eval_metrics_per_seq["masked_mae"].append(mmae(predicted_label, actual_label))
     if "masked_mse" in eval_metrics_per_seq.keys():
         # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
-        eval_metrics_per_seq["masked_mse"].append(
-            masked_mean_squared_error(predicted_label, actual_label)
-        )
-
-    if "upscaled_mse" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["upscaled_mse"].append(
-            upscaled_mean_squared_error(predicted_label, actual_label)
-        )
-
-    if "upscaled_mae" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["upscaled_mae"].append(
-            upscaled_mean_absolute_error(predicted_label, actual_label)
-        )
-
+        mmse = AdjustedMSELoss(reduction="none", masking=True).to(device)
+        eval_metrics_per_seq["masked_mse"].append(mmse(predicted_label, actual_label))
     if "pcc" in eval_metrics_per_seq.keys():
-        # needs to know the # of elements (size of batch)
+        # needs to know the nr. of sequences (size of batch) & input needs to be transposed
         pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
         eval_metrics_per_seq["pcc"].append(
             pcc(
                 predicted_label.float().T, actual_label.float().T
             )  # transpose cause want pcc per sequence
         )
-
     if "kl_div" in eval_metrics_per_seq.keys():
-        # both need to be probability distr.; calc. mean across CSs per seq.
-        eval_metrics_per_seq["kl_div"].append(
-            torch.mean(
-                F.kl_div(
-                    F.log_softmax(
-                        predicted_label, dim=1
-                    ),  # input needs to be in log-probabilities
-                    actual_label.float(),  # if target is not log, log_target param needs to be False (default)
-                    reduction="none",
-                ),
-                dim=1,
-            )
-        )
+        kl = AdjustedKLDivLoss(reduction="none").to(device)
+        eval_metrics_per_seq["kl_div"].append(kl(predicted_label, actual_label))
 
-    if "js_div" in eval_metrics_per_seq.keys():
-        js_div = JensenShannonDivergence(reduction="none").to(device)
-        eval_metrics_per_seq["js_div"].append(js_div(predicted_label, actual_label))
+    # if "js_div" in eval_metrics_per_seq.keys():
+    #     js_div = JensenShannonDivergence(reduction="none").to(device)
+    #     # might need s.th. like:
+    #     # F.log_softmax(
+    #     #     predicted_label, dim=1
+    #     # ),  # input needs to be in log-probabilities
+    #     eval_metrics_per_seq["js_div"].append(js_div(predicted_label, actual_label))
 
     if "spectral_angle" in eval_metrics_per_seq.keys():
         eval_metrics_per_seq["spectral_angle"].append(
             spectral_angle(actual_label, predicted_label)
         )
 
-    if "masked_spectral_angle" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["masked_spectral_angle"].append(
-            masked_spectral_angle(actual_label, predicted_label)
-        )
-
-    # TODO add Hinge loss w/ multiclass_mode='one-vs-all'
-
     # TODO add more evaluation metrics
+    # e.g. add Hinge loss w/ multiclass_mode='one-vs-all'
     # e.g. Hamming distance for observed CSD case
-
-    # TODO add more evaluation metrics
 
     return eval_metrics_per_seq
 
