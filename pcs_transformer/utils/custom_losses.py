@@ -80,21 +80,25 @@ class AdjustedMSELoss(nn.Module):
         y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
-        # apply mask: only keep entries where at least 1 of the 2 vectors has a value
-        if self.masking:
-            # TODO this needs fixing, rn returns empty tensors
-            mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
-            y_pred = y_pred[mask]
-            y_true = y_true[mask]
-
         loss = self.mse_loss(y_pred, y_true)
 
         if self.reduction == "mean":
+            # can't apply masking
             return loss
         else:
             # MSE w/ reduction = "none" returns just the squared errors
             # --> need to calc. mean to get single value per seq.
-            loss_per_seq = loss.mean(dim=-1)
+            if not self.masking:
+                loss_per_seq = loss.mean(dim=-1)
+
+            # apply mask on the squared errors, before calc. the mean:
+            else:
+                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
+                count_non_zero = zero_mask.sum(dim=1)
+                loss_per_seq = loss.sum(dim=1) / (
+                    count_non_zero
+                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                )
 
         return loss_per_seq
 
@@ -139,21 +143,25 @@ class AdjustedMAELoss(nn.Module):
         y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
-        # apply mask: only keep entries where at least 1 of the 2 vectors has a value
-        if self.masking:
-            # TODO this needs fixing, rn returns empty tensors
-            mask = ~((y_pred == 0) & (y_true == 0))  # True where NOT both zero
-            y_pred = y_pred[mask]
-            y_true = y_true[mask]
-
         loss = self.mae_loss(y_pred, y_true)
 
         if self.reduction == "mean":
+            # can't apply masking
             return loss
         else:
             # MAE w/ reduction = "none" returns just the absolute errors
             # --> need to calc. mean to get single value per seq.
-            loss_per_seq = loss.mean(dim=-1)
+            if not self.masking:
+                loss_per_seq = loss.mean(dim=-1)
+
+            # apply mask on the squared errors, before calc. the mean:
+            else:
+                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
+                count_non_zero = zero_mask.sum(dim=1)
+                loss_per_seq = loss.sum(dim=1) / (
+                    count_non_zero
+                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                )
 
         return loss_per_seq
 
