@@ -45,6 +45,7 @@ def model_inference(
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
     predictions_vector = []
+    label_vectors = []
     eval_metrics_per_seq = {
         "loss": [],
     }
@@ -56,6 +57,7 @@ def model_inference(
         for batch in hugg_dataset.tensor_test_data:
             seq = batch[seq_column]
             label = batch[label_column]
+            label_vectors.append(label)
             # prepare the data for the CUDA optimized model
             seq, label = seq.to(device, dtype=torch.long), label.to(
                 device, dtype=torch.float32
@@ -106,6 +108,10 @@ def model_inference(
     # inference predictions
     joined_eval_metrics_per_seq["predicted_vector"] = (
         torch.cat(predictions_vector).cpu().numpy().tolist()
+    )
+    # true labels
+    joined_eval_metrics_per_seq[label_column] = (
+        torch.cat(label_vectors).cpu().numpy().tolist()
     )
     # other information from dataset_columns_to_keep
     for col in dataset_columns_to_keep:
