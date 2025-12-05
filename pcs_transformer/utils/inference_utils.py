@@ -13,7 +13,7 @@ from .loss_utils import calc_loss
 from .training_utils import metadata_tensor_collector
 
 
-def test_model_n_report(
+def model_inference(
     pcs_transformer_encoder: torch.nn.Module,
     hugg_dataset: object,
     device: torch.device,
@@ -21,13 +21,14 @@ def test_model_n_report(
     seq_column: str,
     label_column: str,
     meta_feature_names: Iterable,
+    dataset_columns_to_keep: Iterable,
     metric_list: Iterable = None,
 ) -> dict:
-    """Model inference on test set and reporting of results.
+    """Model inference on e.g. test or validation set and reporting of results.
 
     Args:
         pcs_transformer_encoder (torch.nn.Module): Transformer model for protein charge state prediction.
-        hugg_dataset (object): dlomix Charge Dataset object containing the test data.
+        hugg_dataset (object): dlomix Charge Dataset object containing the data as 'test_data_source'.
         device (torch.device): CUDA device for model inference.
         criterion (torch.nn.Module): Loss function for model evaluation.
         seq_column (str): column name for the sequence information.
@@ -43,42 +44,42 @@ def test_model_n_report(
 
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
-    test_predictions_vector = []
+    predictions_vector = []
     eval_metrics_per_seq = {
-        "test_loss": [],
+        "loss": [],
     }
     if metric_list is not None:
         for met in metric_list:
-            eval_metrics_per_seq[f"test_{met}"] = []
+            eval_metrics_per_seq[met] = []
 
     with torch.no_grad():  # No need to compute gradients during inference
         for batch in hugg_dataset.tensor_test_data:
-            test_seq = batch[seq_column]
-            test_label = batch[label_column]
+            seq = batch[seq_column]
+            label = batch[label_column]
             # prepare the data for the CUDA optimized model
-            test_seq, test_label = test_seq.to(device, dtype=torch.long), test_label.to(
+            seq, label = seq.to(device, dtype=torch.long), label.to(
                 device, dtype=torch.float32
             )
 
             # extract the metadata tensors from batch via names in metadata_col_list
             (
-                test_scalar_metadata_tensors,
-                test_categorical_metadata_tensors,
+                scalar_metadata_tensors,
+                categorical_metadata_tensors,
             ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
-            test_charge_prediction = pcs_transformer_encoder(
-                src=test_seq,
-                list_of_scalar_meta_tensors=test_scalar_metadata_tensors,
-                list_of_categorical_meta_tensors=test_categorical_metadata_tensors,
+            charge_prediction = pcs_transformer_encoder(
+                src=seq,
+                list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                list_of_categorical_meta_tensors=categorical_metadata_tensors,
             )
-            test_predictions_vector.append(test_charge_prediction)
+            predictions_vector.append(charge_prediction)
 
             # loss: 1 value per sequence; always return the WHOLE loss distribution (no better 99% quantile filtering o.ä.)
             # (default for param loss_percentile_excl_from_mean is None)
-            eval_metrics_per_seq["test_loss"].append(
+            eval_metrics_per_seq["loss"].append(
                 calc_loss(
-                    test_charge_prediction,
-                    test_label,
+                    charge_prediction,
+                    label,
                     criterion,
                     loss_percentile_excl_from_mean=None,
                 )
@@ -87,39 +88,33 @@ def test_model_n_report(
             # calculate eval metrics per sequence
             if metric_list is not None:
                 eval_metrics_per_seq = apply_eval_metrics_per_seq(
-                    predicted_label=test_charge_prediction,
-                    actual_label=test_label,
+                    predicted_label=charge_prediction,
+                    actual_label=label,
                     eval_metrics_per_seq=eval_metrics_per_seq,
-                    metric_list=metric_list,
                     device=device,
-                    split="test",
                 )
 
-    # save predictions, losses & eval metrics for test set
+    # save predictions, losses & eval metrics for data set
 
-    # join the lists of tensors to a numpy array --> for each metric, 1 value per sequence
+    # join the lists of evaluation tensors to a numpy array --> for each metric, 1 value per sequence
     joined_eval_metrics_per_seq = {
         # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
         key: torch.cat(val).cpu().detach().numpy()
         for key, val in eval_metrics_per_seq.items()
     }
     # add values that are lists or strings
+    # inference predictions
     joined_eval_metrics_per_seq["predicted_vector"] = (
-        torch.cat(test_predictions_vector).cpu().numpy().tolist()
+        torch.cat(predictions_vector).cpu().numpy().tolist()
     )
-    joined_eval_metrics_per_seq["label_cs_vector"] = hugg_dataset["test"][label_column]
-    joined_eval_metrics_per_seq["label_dominant_cs"] = hugg_dataset["test"][
-        "dominant_cs"
-    ]
-    joined_eval_metrics_per_seq["modified_sequence"] = hugg_dataset["test"][
-        "modified_sequence"
-    ]
-    joined_eval_metrics_per_seq["PXD_ids"] = hugg_dataset["test"]["PXD_id"]
+    # other information from dataset_columns_to_keep
+    for col in dataset_columns_to_keep:
+        joined_eval_metrics_per_seq[col] = hugg_dataset["test"][col]
 
     if "dominant" in label_column:
         # for classification; +1 is needed, cause cs starts at 1, index is 0-based
         joined_eval_metrics_per_seq["predicted_dom_cs"] = (
-            np.argmax(torch.cat(test_predictions_vector).cpu().numpy(), axis=1) + 1
+            np.argmax(torch.cat(predictions_vector).cpu().numpy(), axis=1) + 1
         )
 
     return joined_eval_metrics_per_seq
