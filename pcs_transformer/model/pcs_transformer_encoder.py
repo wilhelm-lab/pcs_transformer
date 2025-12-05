@@ -43,6 +43,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         categorical_meta_feat_nr_cat: Iterable = None,
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
+        sigmoid_final_activation: bool = False,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -84,6 +85,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.num_transformer_layers = num_transformer_layers
         self.num_charges = num_charges
         self.model_flavour = model_flavour
+        self.sigmoid_final_activation = sigmoid_final_activation
 
         self.total_metadata_features = scalar_meta_features_count
 
@@ -205,16 +207,19 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # activation - different options depending on prediction task
         if self.model_flavour == "relative":
             # regression problem
-            self.final_activation = (
-                nn.Identity()  # equivalent to tf "linear" == no activation
-            )
-            # sigmoid activation actually works better # TODO check
-            # self.final_activation = nn.Sigmoid()
+            if self.sigmoid_final_activation:
+                # Omar & Florian found, sigmoid activation actually worked better for MS2-based PROSPECT data
+                self.final_activation = nn.Sigmoid()
+            else:
+                # normal case
+                self.final_activation = (
+                    nn.Identity()  # equivalent to tf "linear" == no activation
+                )
         elif self.model_flavour == "observed":
-            # multi-label multi-class classification problem
+            # multi-label classification problem
             self.final_activation = nn.Sigmoid()  # focuses on on 0s & 1s
         elif self.model_flavour == "dominant":
-            # multi-class clasmetadata_embedding_layerssification problem
+            # multi-class classification problem
             # input shape: (batch_size, seq_length, nr_of_charge_states) metadata_encoding
             # dim: A dimension along which Softmax will be computed (so every slice along dim will sum to 1).
             # --> dim=2 == charge dimension
