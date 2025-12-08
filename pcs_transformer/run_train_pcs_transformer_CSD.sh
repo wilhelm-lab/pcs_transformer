@@ -26,7 +26,7 @@ module load graphviz/12.2.1
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
 MODELNAME="cm-MSE"     # TODO change this if needed!
-PROJECTNAME="start_CSD"   # "test_project2"   # TODO change this if needed
+PROJECTNAME="start_CSD"   # TODO change this if needed
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then

@@ -55,16 +55,16 @@ def initialize_loss_criterion(
     Author: Ayla Schröder
     """
 
-    if loss_name not in available_losses.keys() and loss_name is not note:
+    if loss_name not in available_losses.keys() and loss_name is not None:
         raise NotImplementedError(
             f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses.keys().to_list())}"
         )
 
-    default_loss = "cross_entropy_loss"  # for dominant CS
+    default_loss = available_losses["cross_entropy_loss"]  # for dominant CS
     if model_flavour == "observed":
-        default_loss = "binary_cross_entropy_loss"
+        default_loss = available_losses["binary_cross_entropy_loss"]
     elif model_flavour == "relative":
-        default_loss = "mse_loss"
+        default_loss = available_losses["mse_loss"]
 
     loss_class = available_losses.get(loss_name, default_loss)
     criterion = loss_class(**loss_params)
