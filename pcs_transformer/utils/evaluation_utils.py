@@ -37,6 +37,18 @@ from .custom_losses import (
 
 
 class EuclideanSimilarity(nn.Module):
+    """Euclidean similarity metric.
+    Similarity derived from Euclidean distance.
+    1 means identical, 0 means maximally different (distance = sqrt(2))
+
+    Args:
+        reduction (str): reduction method to apply, must be in ['none', 'mean',
+            'sum']. 'none' returns per sequence output.
+
+    Author:
+        Ayla Schröder
+    """
+
     def __init__(self, reduction):
         super().__init__()
         self.reduction = reduction
@@ -90,6 +102,18 @@ def spectral_distance(y_true, y_pred):
 
 
 def spectral_angle(y_true, y_pred):
+    """Spectral angle metric.
+    1 means identical, 0 means maximally different
+
+    Args:
+        y_true (torch.Tensor): true labels
+        y_pred (torch.Tensor): predicted labels
+    Returns:
+        torch.Tensor: spectral angle similarity
+
+    Author:
+        Ayla Schröder
+    """
     return 1 - spectral_distance(y_true, y_pred)
 
 
@@ -326,7 +350,23 @@ def global_multiclass_classification_eval_metrices(
     global_eval_metrics: dict,
     nr_of_charge_states=6,
 ) -> dict:
-    """global confusion matrix scores for Multiclass classification - to be used for dominant CS prediction"""
+    """global confusion matrix scores for Multiclass classification - to be used for dominant CS prediction
+
+    This method is called once per dataset. For each score, a single metric value per class (here CS) is returned.
+    Except for MCC, which returns a single value across the CSs.
+
+    Args:
+        outpath (Path): path where to save confusion matrix plot
+        predicted_label (torch.Tensor): whole dataset of predicted labels, shape: (batchsize, label vector size).
+        actual_label (torch.Tensor): whole dataset of actual labels, shape: (batchsize, label vector size).
+        global_eval_metrics (dict): dict where metric values are added to per key.
+        nr_of_charge_states (int, optional): number of classes. Defaults to 6.
+    Returns:
+        dict (global_eval_metrics): dictionary, per score 1 vector of single metric value per class (here CS)
+
+    Author:
+        Ayla Schröder
+    """
 
     if "confusion_matrix" in global_eval_metrics.keys():
         confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states)

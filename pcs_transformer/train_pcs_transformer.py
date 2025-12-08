@@ -41,7 +41,16 @@ available_lr_scheduler = {
 
 
 def _init_scheduler(optimizer, training_kwargs):
-    """Initialize LR scheduler from config."""
+    """Initialize LR scheduler from config.
+    Args:
+        optimizer (_type_): optimizer to be used with the scheduler
+        training_kwargs (_type_): training kwargs from config
+    Returns:
+        _type_: initialized LR scheduler
+
+    Author:
+        Ayla Schröder
+    """
     lr_name = training_kwargs["lr_scheduler"]
     if lr_name not in available_lr_scheduler:
         raise NotImplementedError(
@@ -54,6 +63,19 @@ def _init_scheduler(optimizer, training_kwargs):
 def _log_training_batch(
     epoch, b_nr, train_seq_len, train_loss_item, scheduler, training_kwargs
 ):
+    """Log training info per batch to wandb
+
+    Args:
+        epoch (_type_): current epoch
+        b_nr (_type_): current batch number
+        train_seq_len (_type_): current training step count (number of sequences seen so far)
+        train_loss_item (_type_): training loss for current batch
+        scheduler (_type_): learning rate scheduler
+        training_kwargs (_type_): training kwargs from config
+
+    Author:
+        Ayla Schröder
+    """
     training_logging = {
         "epoch": epoch,
         "train_batch_nr": b_nr,
@@ -78,6 +100,24 @@ def _train_one_epoch(
     device,
     train_step_count_start=0,
 ):
+    """Train the model for one epoch
+    Args:
+        model (_type_): model to be trained
+        train_loader (_type_): training data loader
+        data_column_kwargs (_type_): data column kwargs from config
+        optimizer (_type_): optimizer to be used
+        criterion (_type_): loss criterion to be used
+        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
+        scheduler (_type_): learning rate scheduler
+        training_kwargs (_type_): training kwargs from config
+        device (_type_): device to be used
+        train_step_count_start (int, optional): starting training step count. Defaults to 0.
+    Returns:
+        _type_: sum of training losses for the epoch, updated training step count
+
+    Author:
+        Ayla Schröder
+    """
     model.train()
     train_step_count = train_step_count_start
     train_loss_sum = 0.0
@@ -132,6 +172,21 @@ def _validate_one_epoch(
     training_kwargs,
     device,
 ):
+    """Validate the model for one epoch
+    Args:
+        model (_type_): model to be validated
+        val_loader (_type_): validation data loader
+        data_column_kwargs (_type_): data column kwargs from config
+        criterion (_type_): loss criterion to be used
+        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
+        training_kwargs (_type_): training kwargs from config
+        device (_type_): device to be used
+    Returns:
+        _type_: sum of validation losses for the epoch, evaluation metrics per batch
+
+    Author:
+        Ayla Schröder
+    """
     model.eval()
     val_loss_sum = 0.0
     eval_metrics_per_batch = {}
@@ -181,7 +236,19 @@ def _compute_epoch_metrics(
     val_loader_len,
     eval_metrics_per_batch,
 ):
-    """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior."""
+    """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior.
+    Args:
+        train_loss_sum (_type_): sum of training losses for the epoch
+        val_loss_sum (_type_): sum of validation losses for the epoch
+        train_loader_len (_type_): number of batches in the training loader
+        val_loader_len (_type_): number of batches in the validation loader
+        eval_metrics_per_batch (_type_): evaluation metrics accumulated over validation batches
+    Returns:
+        _type_: evaluation metrics for the epoch
+
+    Author:
+        Ayla Schröder
+    """
     eval_metrics_per_epoch = {}
     eval_metrics_per_epoch["train_loss"] = train_loss_sum / train_loader_len
     eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
@@ -194,7 +261,19 @@ def _compute_epoch_metrics(
 
 
 def _get_data(config, device):
-    # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+    """Initialize dataset class and create example data for model summary & graph
+
+    data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+
+    Args:
+        config (_type_): wandb config
+        device (_type_): device to be used
+    Returns:
+        _type_: dataset class instance, example input data for model summary & graph
+
+    Author:
+        Ayla Schröder
+    """
     data = ChargeStateDataset(
         **config.data,
         **config.shared_of_data_n_training,
@@ -236,6 +315,9 @@ def train_val_pipeline(hyperparameters):
 
     Returns:
         _type_: _description_
+
+    Author:
+        Ayla Schröder
     """
 
     # initialize tracking

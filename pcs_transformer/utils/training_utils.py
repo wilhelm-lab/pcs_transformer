@@ -15,6 +15,9 @@ class EarlyStopper:
     """Early stopping class to stop training if validation loss does not improve for a certain number of epochs
 
     adjusted from https://stackoverflow.com/a/73704579
+
+    Author:
+        Ayla Schröder
     """
 
     def __init__(self, patience: int = 1, min_delta: float = 0):

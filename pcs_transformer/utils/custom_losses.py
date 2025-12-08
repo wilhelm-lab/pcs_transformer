@@ -8,6 +8,18 @@ import torch.nn.functional as F
 
 
 class EuclideanDistanceLoss(nn.Module):
+    """
+    Euclidean Distance Loss with customizable reduction.
+    Args:
+        reduction (str): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss.
+
+    Author:
+        Ayla Schröder
+    """
+
     def __init__(self, reduction):
         super().__init__()
         self.reduction = reduction
@@ -116,7 +128,6 @@ class AdjustedMAELoss(nn.Module):
             Defaults to 1.
         masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
 
-
     Author:
         Ayla Schröder
     """
@@ -156,6 +167,7 @@ class AdjustedMAELoss(nn.Module):
 
             # apply mask on the squared errors, before calc. the mean:
             else:
+                # TODO need to add check that result is not empty
                 zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
                 count_non_zero = zero_mask.sum(dim=1)
                 loss_per_seq = loss.sum(dim=1) / (
@@ -167,6 +179,18 @@ class AdjustedMAELoss(nn.Module):
 
 
 class AdjustedKLDivLoss(nn.Module):
+    """
+    Kullback-Leibler Divergence (KLDiv) Loss with customizable reduction.
+    Args:
+        reduction (str): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss.
+
+    Author:
+        Ayla Schröder
+    """
+
     def __init__(self, reduction):
         super().__init__()
         self.reduction = reduction
@@ -203,7 +227,7 @@ class KLMSELoss(nn.Module):
             Must be in [0, 1]. Defaults to 0.5.
         scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
 
-    Authors:kldiv_lossmse_loss
+    Authors:
         Adrian Hölzlwimmer
         Ayla Schröder
     """
