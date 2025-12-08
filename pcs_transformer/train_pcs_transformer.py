@@ -34,216 +34,196 @@ from pcs_transformer.utils import (
     model_summary_n_graph,
 )
 
+available_lr_scheduler = {
+    "ReduceLROnPlateau": optim.lr_scheduler.ReduceLROnPlateau,
+    "CyclicLR": optim.lr_scheduler.CyclicLR,
+}
 
-def train_n_validate(
-    pcs_transformer_encoder,
-    data,
-    seq_col,
-    charge_col,
-    metadata_col_list,
+
+def _init_scheduler(optimizer, training_kwargs):
+    """Initialize LR scheduler from config."""
+    lr_name = training_kwargs["lr_scheduler"]
+    if lr_name not in available_lr_scheduler:
+        raise NotImplementedError(
+            f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}"
+        )
+    scheduler_class = available_lr_scheduler[lr_name]
+    return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
+
+
+def _log_training_batch(
+    epoch, b_nr, train_seq_len, train_loss_item, scheduler, training_kwargs
+):
+    training_logging = {
+        "epoch": epoch,
+        "train_batch_nr": b_nr,
+        "train_step": train_seq_len,
+        "train_loss_per_batch": train_loss_item,
+    }
+    if training_kwargs["lr_scheduler"] == "CyclicLR":
+        scheduler.step()
+        training_logging["current_lr"] = scheduler.get_last_lr()[0]
+    wandb.log(training_logging)
+
+
+def _train_one_epoch(
+    model,
+    train_loader,
+    data_column_kwargs,
     optimizer,
     criterion,
-    number_of_epochs,
-    metric_list,
     loss_percentile_excl_from_mean,
-    early_stopper_patience,
-    early_stopper_min_delta,
-    lr_scheduler,
-    lr_scheduler_factor,
-    lr_scheduler_patience,
-    lr_scheduler_min_lr,
-    lr_scheduler_base_lr,
-    lr_scheduler_max_lr,
-    lr_scheduler_step_size_up,
+    scheduler,
+    training_kwargs,
+    device,
+    train_step_count_start=0,
 ):
-    # automatically log development of gradients & parameters
-    wandb.watch(pcs_transformer_encoder, log="all")
+    model.train()
+    train_step_count = train_step_count_start
+    train_loss_sum = 0.0
 
-    # Learning rate scheduler  -  TODO try out other LR schedulers & try warm-up LR
-    if lr_scheduler == "ReduceLROnPlateau":
-        scheduler = optim.lr_scheduler.ReduceLROnPlateau(
-            optimizer,
-            factor=lr_scheduler_factor,
-            patience=lr_scheduler_patience,
-            min_lr=lr_scheduler_min_lr,
+    for b_nr, batch in enumerate(train_loader, start=1):
+        train_seq = batch[data_column_kwargs["sequence_column"]].to(
+            device, dtype=torch.long
         )
-    elif lr_scheduler == "CyclicLR":
-        scheduler = optim.lr_scheduler.CyclicLR(
-            optimizer,
-            base_lr=lr_scheduler_base_lr,
-            max_lr=lr_scheduler_max_lr,
-            # step_size_up=math.ceil(len(data.tensor_train_data)/2),   # half the # of batches of an epoch (rounded up) LR increases
-            step_size_up=lr_scheduler_step_size_up,
-        )
-    else:
-        raise ValueError(
-            f"{lr_scheduler} not supported. Use one of: ReduceLROnPlateau, CyclicLR"
+        train_label = batch[data_column_kwargs["label_column"]].to(
+            device, dtype=torch.float32
         )
 
-    # early stopper is evaluated on average validation loss after each epoch
-    early_stopper = EarlyStopper(
-        patience=early_stopper_patience, min_delta=early_stopper_min_delta
+        scalar_meta, cat_meta = metadata_tensor_collector(
+            batch, data_column_kwargs["model_features"], device
+        )
+
+        optimizer.zero_grad()
+
+        prediction = model(
+            src=train_seq,
+            list_of_scalar_meta_tensors=scalar_meta,
+            list_of_categorical_meta_tensors=cat_meta,
+        )
+
+        train_loss = calc_loss(
+            prediction, train_label, criterion, loss_percentile_excl_from_mean
+        )
+        train_loss.backward(torch.ones_like(train_loss))
+        optimizer.step()
+
+        train_step_count += len(train_seq)
+        train_loss_sum += train_loss.item()
+
+        _log_training_batch(
+            epoch=wandb.run.step if wandb.run is not None else 0,
+            b_nr=b_nr,
+            train_seq_len=train_step_count,
+            train_loss_item=train_loss.item(),
+            scheduler=scheduler,
+            training_kwargs=training_kwargs,
+        )
+
+    return train_loss_sum, train_step_count
+
+
+def _validate_one_epoch(
+    model,
+    val_loader,
+    data_column_kwargs,
+    criterion,
+    loss_percentile_excl_from_mean,
+    training_kwargs,
+    device,
+):
+    model.eval()
+    val_loss_sum = 0.0
+    eval_metrics_per_batch = {}
+
+    if training_kwargs["metric_list"] is not None:
+        for met in training_kwargs["metric_list"]:
+            eval_metrics_per_batch[met] = 0.0
+
+    with torch.no_grad():
+        for val_batch in val_loader:
+            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(
+                device, dtype=torch.long
+            )
+            val_label = val_batch[data_column_kwargs["label_column"]].to(
+                device, dtype=torch.float32
+            )
+
+            scalar_meta, cat_meta = metadata_tensor_collector(
+                val_batch, data_column_kwargs["model_features"], device
+            )
+
+            val_prediction = model(
+                src=val_seq,
+                list_of_scalar_meta_tensors=scalar_meta,
+                list_of_categorical_meta_tensors=cat_meta,
+            )
+
+            val_loss_sum += calc_loss(
+                val_prediction, val_label, criterion, loss_percentile_excl_from_mean
+            ).item()
+
+            if training_kwargs["metric_list"] is not None:
+                eval_metrics_per_batch = apply_eval_metrics_batchwise(
+                    predicted_label=val_prediction,
+                    actual_label=val_label,
+                    eval_metrics_per_batch=eval_metrics_per_batch,
+                    device=device,
+                )
+
+    return val_loss_sum, eval_metrics_per_batch
+
+
+def _compute_epoch_metrics(
+    train_loss_sum,
+    val_loss_sum,
+    train_loader_len,
+    val_loader_len,
+    eval_metrics_per_batch,
+):
+    """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior."""
+    eval_metrics_per_epoch = {}
+    eval_metrics_per_epoch["train_loss"] = train_loss_sum / train_loader_len
+    eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
+
+    # other metrics were accumulated over validation batches
+    for key, val in eval_metrics_per_batch.items():
+        eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+
+    return eval_metrics_per_epoch
+
+
+def _get_data(config, device):
+    # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+    data = ChargeStateDataset(
+        **config.data,
+        **config.shared_of_data_n_training,
+        **config.shared_of_data_n_model,
     )
 
-    # tracks step counts across epochs & batches
-    train_step_count = 0
-    # track average eval. metrics per epoch
-    eval_metrics_across_epochs = []
+    # create example data
+    # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+    tmp_batch = next(iter(data.tensor_train_data))
 
-    # iterate through epochs, tqdm creates status bar
-    for epoch in tqdm(range(number_of_epochs)):
-        # mean values per batch are collected & later agg. per epoch
-        eval_metrics_per_batch = {
-            "val_loss": 0.0,
-            "train_loss": 0.0,
-        }
-        if metric_list is not None:
-            for met in metric_list:
-                eval_metrics_per_batch[f"val_{met}"] = 0.0
+    if config.shared_of_data_n_training["model_features"] is None:
+        tmp_input_data = (
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(device),
+        )  # first input to model forward call: 1 batch of encoded seq.
+    else:
+        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+        tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
+            tmp_batch, config.shared_of_data_n_training["model_features"], device
+        )
+        tmp_input_data = [
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
+                device
+            ),  # first input to model forward call: 1 batch of encoded seq.
+            # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+            tmp_scalar_meta,
+            tmp_cat_meta,
+        ]
 
-        # train one epoch
-        # ---------------
-        pcs_transformer_encoder.train()  # set the TransformerEncoder instance to training mode
-
-        # iterate over all training data batches
-        for b_nr, batch in enumerate(data.tensor_train_data, start=1):
-            train_seq = batch[seq_col]
-            train_label = batch[charge_col]
-            # prepare the data for the CUDA optimized model
-            train_seq, train_label = train_seq.to(
-                device, dtype=torch.long
-            ), train_label.to(device, dtype=torch.float32)
-
-            # extract the metadata tensors from batch via names in metadata_col_list
-            (
-                train_scalar_metadata_tensors,
-                train_categorical_metadata_tensors,
-            ) = metadata_tensor_collector(batch, metadata_col_list, device)
-
-            optimizer.zero_grad()  # zero gradients
-
-            # forward pass (The model goes through the batch of training data, performing its forward() function calculations)
-            charge_prediction = pcs_transformer_encoder(
-                src=train_seq,
-                list_of_scalar_meta_tensors=train_scalar_metadata_tensors,
-                list_of_categorical_meta_tensors=train_categorical_metadata_tensors,
-            )
-            # collect mean training loss per batch
-            train_loss = calc_loss(
-                charge_prediction,
-                train_label,
-                criterion,
-                loss_percentile_excl_from_mean,
-            )
-            eval_metrics_per_batch["train_loss"] += train_loss.item()
-
-            # backpropagation on the loss
-            # If the loss tensor Q is non-scalar (i.e. its data has more than one element), the backward() function additionally requires specifying the gradient argument:
-            # a tensor of matching type & shape to loss Q, that represents the gradient of the differentiated function w.r.t. self, i.e. dQ/dQ=1
-            # https://pytorch.org/tutorials/beginner/blitz/autograd_tutorial.html#gradients
-            train_loss.backward(
-                torch.ones_like(train_loss)  # tensor of the same shape, filled with 1s
-            )
-
-            # update the optimizer (gradient descent)
-            optimizer.step()
-
-            # Log training metrics also PER BATCH
-            train_step_count += len(train_seq)
-            # TODO do I wanna add something like accuracy?
-            training_logging = {
-                "epoch": epoch,
-                "train_batch_nr": b_nr,
-                "train_step": train_step_count,
-                "train_loss_per_batch": train_loss.item(),  # mean training loss of all sequences per batch
-            }
-            if lr_scheduler == "CyclicLR":
-                # LR adjusted after each training batch - thus also log batch-wise
-                scheduler.step()
-                training_logging["current_lr"] = scheduler.get_last_lr()[
-                    0
-                ]  # returns a list with 1 element, which is the same as the output of scheduler.optimizer.param_groups[0]["lr"]
-            wandb.log(
-                training_logging,
-            )
-
-        # validate once per epoch
-        # -----------------------
-        pcs_transformer_encoder.eval()  # Puts the transformer model in evaluation mode. This is important because it turns off certain behaviors like dropout that are only used during training.
-
-        # Disables gradient computation, as we don't need to compute gradients during validation. This can reduce memory consumption and speed up computations.
-        with torch.no_grad():
-            # iterate through all validation data batches
-            for val_batch in data.tensor_val_data:
-                val_seq = val_batch[seq_col]
-                val_label = val_batch[charge_col]
-                # prepare the data for the CUDA optimized model
-                val_seq, val_label = val_seq.to(device, dtype=torch.long), val_label.to(
-                    device, dtype=torch.float32
-                )
-
-                # extract the metadata tensors from batch via names in metadata_col_list
-                (
-                    val_scalar_metadata_tensors,
-                    val_categorical_metadata_tensors,
-                ) = metadata_tensor_collector(val_batch, metadata_col_list, device)
-
-                # 2 D matrix batch size x charge vector size
-                val_prediction = pcs_transformer_encoder(
-                    src=val_seq,
-                    list_of_scalar_meta_tensors=val_scalar_metadata_tensors,
-                    list_of_categorical_meta_tensors=val_categorical_metadata_tensors,
-                )
-                # collect mean validation loss per batch
-                eval_metrics_per_batch["val_loss"] += calc_loss(
-                    val_prediction, val_label, criterion, loss_percentile_excl_from_mean
-                ).item()
-
-                # calc & collect more eval metrics per batch
-                if metric_list is not None:
-                    eval_metrics_per_batch = apply_eval_metrics_batchwise(
-                        predicted_label=val_prediction,
-                        actual_label=val_label,
-                        eval_metrics_per_batch=eval_metrics_per_batch,
-                        metric_list=metric_list,
-                        device=device,
-                        split="val",
-                    )
-
-        # at the end of the epoch, once report average metrics across epoch (divide summed means by # of batches)
-        # TODO could use a table for logging: https://docs.wandb.ai/guides/track/log/log-tables/
-        # convert 1D tensor to numpy - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-        eval_metrics_per_epoch = {
-            key: val / len(data.tensor_val_data)
-            if "val" in key
-            else val / len(data.tensor_train_data)
-            for key, val in eval_metrics_per_batch.items()
-        }
-        eval_metrics_per_epoch["epoch"] = epoch
-
-        if lr_scheduler == "ReduceLROnPlateau":
-            # Learning rate adjusted based on behaviour of validation loss - once per epoch
-            scheduler.step(eval_metrics_per_epoch["val_loss"])
-            eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0][
-                "lr"
-            ]
-        wandb.log(eval_metrics_per_epoch)
-
-        # store averaged eval metrics, to also save localy
-        eval_metrics_across_epochs.append(eval_metrics_per_epoch)
-
-        # early_stopper checks if validation loss is still decreasing, otherwise stop training
-        if early_stopper.early_stop(
-            eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
-        ):
-            break
-
-    # Restore the best model (tracked in early_stopper)
-    best_model_state = early_stopper.best_model_state
-    if best_model_state is not None:
-        pcs_transformer_encoder.load_state_dict(best_model_state)
-
-    return pcs_transformer_encoder, eval_metrics_across_epochs
+    return data, tmp_input_data
 
 
 def train_val_pipeline(hyperparameters):
@@ -266,41 +246,17 @@ def train_val_pipeline(hyperparameters):
         # access all hyperparameters through wandb.config, so logging matches execution!
         config = wandb.config
 
-        # get & prep data
-        # data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
-        data = ChargeStateDataset(**config.data, **config.shared_of_data_n_model)
+        # initialize charge dataset class and create example data
+        data, tmp_input_data = _get_data(config, device)
 
-        # initialize a transformer-encoder instance, includes embedding, positional encoding,
-        # several encoder layers & meta data encoding
+        # initialize a transformer-encoder instance
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
             **config.shared_of_data_n_model,
         )
         pcs_transformer_encoder.to(device)  # send the model to device
 
-        # create model summary table & model graph
-        # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
-        tmp_batch = next(iter(data.tensor_train_data))
-
-        if config.data["model_features"] is None:
-            tmp_input_data = (
-                tmp_batch[config.data["sequence_column"]].to(device),
-            )  # first input to model forward call: 1 batch of encoded seq.
-        else:
-            # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
-            tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
-                tmp_batch, config.data["model_features"], device
-            )
-
-            tmp_input_data = [
-                tmp_batch[config.data["sequence_column"]].to(
-                    device
-                ),  # first input to model forward call: 1 batch of encoded seq.
-                # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
-                tmp_scalar_meta,
-                tmp_cat_meta,
-            ]
-
+        # create model summary table & model graph (needs example data)
         model_summary_n_graph(
             pcs_transformer_encoder,
             tmp_input_data,
@@ -308,17 +264,16 @@ def train_val_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        if config.training["loss_percentile_excl_from_mean"] is not None:
+        if config.loss["loss_percentile_excl_from_mean"] is not None:
             print(
-                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.training['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
+                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.loss['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
             )
+        # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
-            loss_name=config.training["loss_method"]
-            if "loss_method" in config.training.keys()
+            loss_name=config.loss["loss_method"]
+            if "loss_method" in config.loss
             else None,
-            loss_reduction="none"
-            if config.training["loss_percentile_excl_from_mean"]
-            else "mean",  # for training & validation, mean per batch
+            loss_params=config.loss["loss_params"],
             model_flavour=config.model["model_flavour"],
         )
 
@@ -326,16 +281,69 @@ def train_val_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        pcs_transformer_encoder, eval_metrics_across_epochs = train_n_validate(
-            pcs_transformer_encoder=pcs_transformer_encoder,
-            data=data,  # this contains train & val dataloaders incl. metadata
-            seq_col=config.data["sequence_column"],
-            charge_col=config.data["label_column"],
-            metadata_col_list=config.data["model_features"],
-            optimizer=optimizer,
-            criterion=criterion,
-            **config.training,
-        )
+        scheduler = _init_scheduler(optimizer, config.training)
+        early_stopper = EarlyStopper(**config.training["early_stopper"])
+        wandb.watch(pcs_transformer_encoder, log="all")
+        train_step_count = 0
+        eval_metrics_across_epochs = []
+
+        for epoch in tqdm(range(config.training["number_of_epochs"])):
+            # Train
+            train_loss_sum, train_step_count = _train_one_epoch(
+                model=pcs_transformer_encoder,
+                train_loader=data.tensor_train_data,
+                data_column_kwargs=config.shared_of_data_n_training,
+                optimizer=optimizer,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=config.loss[
+                    "loss_percentile_excl_from_mean"
+                ],
+                scheduler=scheduler,
+                training_kwargs=config.training,
+                device=device,
+                train_step_count_start=train_step_count,
+            )
+            # Validate
+            val_loss_sum, eval_metrics_per_batch = _validate_one_epoch(
+                model=pcs_transformer_encoder,
+                val_loader=data.tensor_val_data,
+                data_column_kwargs=config.shared_of_data_n_training,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=config.loss[
+                    "loss_percentile_excl_from_mean"
+                ],
+                training_kwargs=config.training,
+                device=device,
+            )
+            # Aggregate metrics
+            eval_metrics_per_epoch = _compute_epoch_metrics(
+                train_loss_sum,
+                val_loss_sum,
+                train_loader_len=len(data.tensor_train_data),
+                val_loader_len=len(data.tensor_val_data),
+                eval_metrics_per_batch=eval_metrics_per_batch,
+            )
+            eval_metrics_per_epoch["epoch"] = epoch
+
+            # Scheduler step for ReduceLROnPlateau
+            if config.training["lr_scheduler"] == "ReduceLROnPlateau":
+                scheduler.step(eval_metrics_per_epoch["val_loss"])
+                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[
+                    0
+                ]["lr"]
+
+            wandb.log(eval_metrics_per_epoch)
+            eval_metrics_across_epochs.append(eval_metrics_per_epoch)
+
+            if early_stopper.early_stop(
+                eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
+            ):
+                break
+
+        # restore best model if available
+        best_model_state = early_stopper.best_model_state
+        if best_model_state is not None:
+            pcs_transformer_encoder.load_state_dict(best_model_state)
 
         # save the eval metrics (csv cause 1 row per epoch)
         eval_metrics_df = pd.DataFrame(eval_metrics_across_epochs)
@@ -349,15 +357,6 @@ def train_val_pipeline(hyperparameters):
             pcs_transformer_encoder.state_dict(),
             Path(config.general["output_dir"]) / "trained_pcs_model_state_dict.pt",
         )
-
-        # # model ONNX export & save to wandb
-        # torch.onnx.export(
-        #     pcs_transformer_encoder,
-        #     tmp_input_data,  # dummy input
-        #     Path(config.general["output_dir"]) / "trained_pcs_model.onnx",
-        #     opset_version=20,  # higher operator set versions "may remove unnecessary details" (info from wandb support)
-        # )
-        # wandb.save(Path(config.general["output_dir"]) / "trained_pcs_model.onnx")
 
         wandb.finish()
         if wandb.run is not None:
@@ -412,8 +411,8 @@ if __name__ == "__main__":
     # the following "general" params are added for later tracking & reconstruction purposes
     config["general"]["script_path"] = Path(__file__)
 
-    if config["data"]["model_features"] == "None":
-        config["data"]["model_features"] = None
+    if config["shared_of_data_n_training"]["model_features"] == "None":
+        config["shared_of_data_n_training"]["model_features"] = None
 
     if config["model"]["categorical_meta_feat_nr_cat"] == "None":
         config["model"]["categorical_meta_feat_nr_cat"] = None

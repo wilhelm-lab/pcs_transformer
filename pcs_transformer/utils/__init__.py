@@ -1,6 +1,6 @@
 from .evaluation_utils import *
+from .inference_utils import model_inference
 from .loss_utils import calc_loss, initialize_loss_criterion
-from .testing_utils import test_model_n_report
 from .training_utils import (
     EarlyStopper,
     metadata_tensor_collector,
@@ -14,9 +14,10 @@ __all__ = [
     "metadata_tensor_collector",
     "model_summary_n_graph",
     "apply_eval_metrics_batchwise",
-    "test_model_n_report",
+    "model_inference",
     "masked_mean_squared_error",
     "masked_mean_absolute_error",
     "apply_eval_metrics_per_seq",
     "global_classification_eval_metrices",
+    "global_multiclass_classification_eval_metrices",
 ]

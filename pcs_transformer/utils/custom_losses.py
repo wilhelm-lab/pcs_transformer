@@ -1,0 +1,399 @@
+"""custom loss methods developed during MP25 & adjusted to allow for no loss reduction
+
+Authors: Ayla Schröder, Adrian Hölzlwimmer
+"""
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+
+class EuclideanDistanceLoss(nn.Module):
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+        # no reduction -> per sequence output
+        self.euclid_loss = nn.PairwiseDistance(p=2)
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the euclidean distance loss and allows for reduction.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: euclidean distance loss.
+        """
+        loss = self.euclid_loss(y_pred, y_true)
+
+        if self.reduction == "none":
+            # single value per sequence
+            return loss
+        # reduction across seq., per batch
+        elif self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            raise ValueError(
+                f"{self.reduction} is not a proper value for the reduction argument. Use none, mean or sum."
+            )
+
+
+class AdjustedMSELoss(nn.Module):
+    """
+    Mean Squared Error (MSE) Loss with Upscaling applied beforehand.
+
+    Args:
+        reduction (str, optional): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss. Defaults to "mean".
+        scale_factor (float, optional): Factor by which to scale the prediction & label.
+            Defaults to 1.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
+
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, scale_factor=1, masking=False):
+        super().__init__()
+        self.scale_factor = scale_factor
+        self.masking = masking
+        self.reduction = reduction
+        self.mse_loss = nn.MSELoss(reduction=self.reduction)
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the upscaled MSE loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: Scaled MSE loss.
+        """
+        # scale first, then compute MSE
+        y_pred = y_pred * self.scale_factor
+        y_true = y_true * self.scale_factor
+
+        loss = self.mse_loss(y_pred, y_true)
+
+        if self.reduction == "mean":
+            # can't apply masking
+            return loss
+        else:
+            # MSE w/ reduction = "none" returns just the squared errors
+            # --> need to calc. mean to get single value per seq.
+            if not self.masking:
+                loss_per_seq = loss.mean(dim=-1)
+
+            # apply mask on the squared errors, before calc. the mean:
+            else:
+                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
+                count_non_zero = zero_mask.sum(dim=1)
+                loss_per_seq = loss.sum(dim=1) / (
+                    count_non_zero
+                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                )
+
+        return loss_per_seq
+
+
+class AdjustedMAELoss(nn.Module):
+    """
+    Mean Absolute Error (MAE) Loss with Upscaling applied beforehand.
+
+    Args:
+        reduction (str, optional): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss. Defaults to "mean".
+        scale_factor (float, optional): Factor by which to scale the prediction & label.
+            Defaults to 1.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
+
+
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, scale_factor=1, masking=False):
+        super().__init__()
+        self.scale_factor = scale_factor
+        self.masking = masking
+        self.reduction = reduction
+        self.mae_loss = nn.L1Loss(reduction=self.reduction)
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the upscaled MAE loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: Scaled MAE loss.
+        """
+        # scale first, then compute MAE
+        y_pred = y_pred * self.scale_factor
+        y_true = y_true * self.scale_factor
+
+        loss = self.mae_loss(y_pred, y_true)
+
+        if self.reduction == "mean":
+            # can't apply masking
+            return loss
+        else:
+            # MAE w/ reduction = "none" returns just the absolute errors
+            # --> need to calc. mean to get single value per seq.
+            if not self.masking:
+                loss_per_seq = loss.mean(dim=-1)
+
+            # apply mask on the squared errors, before calc. the mean:
+            else:
+                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
+                count_non_zero = zero_mask.sum(dim=1)
+                loss_per_seq = loss.sum(dim=1) / (
+                    count_non_zero
+                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                )
+
+        return loss_per_seq
+
+
+class AdjustedKLDivLoss(nn.Module):
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+
+        if self.reduction == "mean":
+            self._kldiv_module = nn.KLDivLoss(reduction="batchmean")
+        else:
+            self._kldiv_module = nn.KLDivLoss(reduction=self.reduction)
+        # wrapper that applies log_softmax to predictions before KLDivLoss
+        self.kldiv_loss = lambda predictions, true_label: self._kldiv_module(
+            F.log_softmax(predictions, dim=1), true_label
+        )
+
+    def forward(self, y_pred, y_true):
+        loss_kl = self.kldiv_loss(y_pred, y_true)
+
+        if self.reduction == "none":
+            # KL output is 2D in case no reduction - need to reduce charge dimension
+            loss_kl = loss_kl.mean(dim=-1)
+
+        return loss_kl
+
+
+class KLMSELoss(nn.Module):
+    """
+    A composite loss combining KL divergence and Mean Squared Error (MSE).
+
+    The final loss is computed as:
+        loss = scale_factor * (alpha * KL + (1 - alpha) * MSE)
+
+    Args:
+        reduction (str): loss reduction.
+        kl_alpha (float, optional): Weight for KL divergence loss.
+            Must be in [0, 1]. Defaults to 0.5.
+        scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
+
+    Authors:kldiv_lossmse_loss
+        Adrian Hölzlwimmer
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, kl_alpha=0.2, scale_factor=1):
+        super().__init__()
+        self.reduction = reduction
+        self.alpha = kl_alpha
+        self.scale_factor = scale_factor
+
+        self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
+        self.mse_loss = AdjustedMSELoss(
+            reduction=self.reduction, scale_factor=self.scale_factor, masking=False
+        )
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the weighted KL + MSE loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted logits or probabilities.
+            y_true (torch.Tensor): Ground-truth labels or distributions.
+
+        Returns:
+            torch.Tensor: Scalar composite loss.
+        """
+        loss_m = self.mse_loss(y_pred, y_true)
+        loss_kl = self.kldiv_loss(y_pred, y_true)
+
+        # print("kl:", loss_kl.shape, loss_kl.dim())
+        # print(loss_kl)
+        # print("mse:", loss_m.shape, loss_m.dim())
+        # print(loss_m)
+
+        # combine the 2 losses
+        combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_m
+
+        return combi_loss
+
+
+class CosineLoss(nn.Module):
+    """
+    Cosine similarity-based loss function.
+
+    Computes `1 - cosine_similarity`, which penalizes dissimilar vectors and
+    encourages predictions and targets to align.
+
+    Args:
+        reduction (str, optional): Specifies reduction to apply:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss. Defaults to "mean".
+        dim (int, optional): Dimension along which to compute cosine similarity.
+            Defaults to 1.
+
+    Authors:
+        Adrian Hölzlwimmer
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, dim=1):
+        super().__init__()
+        self.cos = nn.CosineSimilarity(dim=dim)
+        self.reduction = reduction
+
+    def forward(self, pred, target):
+        """
+        Computes cosine similarity loss.
+
+        Args:
+            pred (torch.Tensor): Predicted vectors.
+            target (torch.Tensor): Target vectors.
+
+        Returns:
+            torch.Tensor: Scalar or tensor loss depending on `reduction`.
+        """
+        cos_sim = self.cos(pred, target)  # [-1, 1], higher = more similar
+        loss = 1.0 - cos_sim  # lower when vectors are similar
+        if self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            # "none" --> no reduction
+            return loss
+
+
+class RootCosineSimilarity(nn.Module):
+    """
+    Cosine similarity loss applied on root-transformed vectors.
+
+    Raises predictions and targets to the given exponent before computing cosine
+    similarity loss. Useful when working with skewed distributions.
+
+    Args:
+        exponent (float, optional): Power to which predictions and targets are
+            raised before comparison. Defaults to 0.5.
+
+    Authors:
+        Adrian Hölzlwimmer
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, exponent=0.5):
+        super().__init__()
+        self.reduction = reduction
+        self.exponent = exponent
+        self.loss = CosineLoss(reduction=self.reduction)
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes root-transformed cosine similarity loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted values.
+            y_true (torch.Tensor): Ground-truth values.
+
+        Returns:
+            torch.Tensor: Scalar or tensor cosine similarity loss.
+        """
+        y_pred = y_pred**self.exponent
+        y_true = y_true**self.exponent
+        return self.loss(y_pred, y_true)
+
+
+def pre_loss_norm(batch_vector, ntype=None, epsilon=1e-5):
+    """
+    Applies different normalization strategies to a batch of vectors.
+
+    Args:
+        batch_vector (torch.Tensor): The input tensor to normalize. Expected shape is
+            `(batch_size, num_features)` or similar.
+        ntype (str, optional): Type of normalization to apply.
+            Supported options:
+                - "softmax": Applies softmax normalization along the last dimension.
+                - "ntoz": Negative-to-zero normalization. Negative values are set to
+                  zero, and the remaining positive values are normalized row-wise.
+                - "ntoe": Negative-to-epsilon normalization. Negative values are replaced
+                  by a small epsilon, and the resulting values are normalized row-wise.
+                - None: If no normalization type is specified, returns the input tensor
+                  unchanged.
+        epsilon (float, optional): Small constant used to replace negative values when
+            `ntype="ntoe"`. Defaults to `1e-5`.
+
+    Returns:
+        torch.Tensor: Normalized tensor based on the specified normalization type.
+
+    Examples:
+        >>> import torch
+        >>> x = torch.tensor([[-1.0, 2.0, 3.0], [0.0, -2.0, 5.0]])
+        >>> norm(x, ntype="softmax")
+        tensor([[0.0159, 0.1173, 0.8668],
+                [0.0413, 0.0056, 0.9531]])
+
+        >>> norm(x, ntype="ntoz")
+        tensor([[0.0000, 0.4000, 0.6000],
+                [0.0000, 0.0000, 1.0000]])
+
+        >>> norm(x, ntype="ntoe")
+        tensor([[1.9999e-06, 0.4000, 0.6000],
+                [1.9999e-06, 1.9999e-06, 1.0000]])
+
+    Author:
+        Adrian Hölzlwimmer
+    """
+    if ntype == "softmax":
+        return F.softmax(batch_vector, dim=-1)
+
+    # negative to zero
+    if ntype == "ntoz":
+        bvector_relu = F.relu(batch_vector)  # Zero-out negative values
+        row_sums = bvector_relu.sum(
+            dim=-1, keepdim=True
+        )  # Normalize only positive values (row-wise)
+        normalized_vector = torch.where(
+            row_sums > 0, bvector_relu / row_sums, bvector_relu
+        )
+        return normalized_vector
+
+    # negative to epsilon
+    if ntype == "ntoe":
+        bvector_epsilon = torch.where(
+            batch_vector > 0, batch_vector, torch.full_like(batch_vector, epsilon)
+        )
+        row_sums = bvector_epsilon.sum(
+            dim=-1, keepdim=True
+        )  # Normalize only positive values (row-wise)
+        normalized_vector = torch.where(
+            row_sums > 0, bvector_epsilon / row_sums, bvector_epsilon
+        )
+        return normalized_vector
+
+    return batch_vector

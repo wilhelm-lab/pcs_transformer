@@ -1,4 +1,4 @@
-"""methods to initialize & apply Pytorch loss functions & room for definition of custom losses
+"""methods to initialize & apply Pytorch loss functions
 
 Author: Ayla Schröder
 """
@@ -6,11 +6,35 @@ Author: Ayla Schröder
 
 import torch
 import torch.nn as nn
-from scipy.stats import norm  # to get z-score
+
+from .custom_losses import (
+    AdjustedKLDivLoss,
+    AdjustedMAELoss,
+    AdjustedMSELoss,
+    CosineLoss,
+    EuclideanDistanceLoss,
+    KLMSELoss,
+    RootCosineSimilarity,
+    pre_loss_norm,
+)
+
+available_losses = {
+    "cross_entropy_loss": nn.CrossEntropyLoss,  # for dom. CS
+    "binary_cross_entropy_loss": nn.BCELoss,  # for obs. CSs, TODO not yet tried
+    "mse_loss": AdjustedMSELoss,
+    "mae_loss": AdjustedMAELoss,
+    # "cosine_embedding_loss": nn.CosineEmbeddingLoss,
+    "euclidean_distance_loss": EuclideanDistanceLoss,
+    "kl_div_loss": AdjustedKLDivLoss,
+    "kl_mse_loss": KLMSELoss,
+    "root_cosine_similarity_loss": RootCosineSimilarity,
+    "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
+    # TODO add more custom losses here
+}
 
 
 def initialize_loss_criterion(
-    loss_name: str, loss_reduction: str, model_flavour: str
+    loss_name: str, loss_params: str, model_flavour: str
 ) -> torch.nn.Module:
     """initialize loss criterion
 
@@ -18,7 +42,7 @@ def initialize_loss_criterion(
 
     Args:
         loss_name (str): name of the loss function to be used
-        loss_reduction (str): reduction method for the loss function
+        loss_params (dict): parameters for the loss function
         model_flavour (str): flavour of the model (dominant, observed, relative)
 
     Returns:
@@ -31,44 +55,20 @@ def initialize_loss_criterion(
     Author: Ayla Schröder
     """
 
-    if loss_name is not None:
-        if loss_name == "cross_entropy_loss":
-            criterion = nn.CrossEntropyLoss(reduction=loss_reduction)
+    if loss_name not in available_losses.keys() and loss_name is not None:
+        raise NotImplementedError(
+            f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses.keys().to_list())}"
+        )
 
-        elif loss_name == "binary_cross_entropy_loss":
-            criterion = nn.BCELoss(reduction=loss_reduction)
+    default_loss = available_losses["cross_entropy_loss"]  # for dominant CS
+    if model_flavour == "observed":
+        default_loss = available_losses["binary_cross_entropy_loss"]
+    elif model_flavour == "relative":
+        default_loss = available_losses["mse_loss"]
 
-        elif loss_name == "mean_squared_error_loss":
-            criterion = nn.MSELoss(reduction=loss_reduction)
-
-        elif loss_name == "mean_absolute_error_loss":
-            criterion = nn.L1Loss(reduction=loss_reduction)
-
-        elif loss_name == "cosine_embedding_loss":
-            criterion = nn.CosineEmbeddingLoss(reduction=loss_reduction)
-
-        elif loss_name == "euclidean_distance_loss":
-            criterion = nn.PairwiseDistance(p=2)
-
-        # TODO add custom loss functions
-
-        else:
-            raise NotImplementedError(
-                f"{loss_name} is not available as loss. Choose from: cross_entropy_loss, binary_cross_entropy_loss, "
-                "mean_squared_error_loss, mean_absolute_error_loss, cosine_embedding_loss, euclidean_distance_loss"
-            )
-    else:
-        # the 3 default cases for the 3 model flavours
-        if model_flavour == "dominant":
-            criterion = nn.CrossEntropyLoss(reduction=loss_reduction)
-        elif model_flavour == "observed":
-            criterion = nn.BCELoss(reduction=loss_reduction)
-        elif model_flavour == "relative":
-            criterion = nn.MSELoss(reduction=loss_reduction)
-        else:
-            raise ValueError(
-                f"you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'"
-            )
+    loss_class = available_losses.get(loss_name, default_loss)
+    criterion = loss_class(**loss_params)
+    print(f"Chosen loss: {loss_class.__name__}")
 
     return criterion
 
@@ -95,26 +95,43 @@ def calc_loss(
 
     Author: Ayla Schröder
     """
-
-    if isinstance(criterion, nn.CosineEmbeddingLoss):
-        # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
-        target = torch.ones(
-            label.shape[0]
-        )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
-        loss = criterion(prediction, label, target)
-
-    elif isinstance(criterion, nn.CrossEntropyLoss):
+    # some special cases for certain loss functions
+    if isinstance(criterion, nn.CrossEntropyLoss):
         # this is the dominant charge state case
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
 
+    # elif isinstance(criterion, nn.CosineEmbeddingLoss):
+    #     # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
+    #     target = torch.ones(
+    #         label.shape[0]
+    #     )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
+    #     # TODO pass device as argument
+    #     target = target.to(device)
+    #     loss = criterion(prediction, label, target)
+
+    elif isinstance(criterion, KLMSELoss):
+        # parameter values were optimized by Adrian, taken from "config_final_model.yaml":
+        norm_pred_cs = pre_loss_norm(prediction, ntype="ntoz")
+        loss = criterion(norm_pred_cs, label)
+
+    elif isinstance(criterion, RootCosineSimilarity):
+        # info by Annette: Für MAE ist RootCosine_05 die bessere Wahl
+        norm_pred_cs = pre_loss_norm(prediction, ntype="softmax")
+        loss = criterion(norm_pred_cs, label)
+
+    # TODO add custom loss functions - if needed
+
     else:
+        # all the other loss functions
         loss = criterion(prediction, label)
 
-    # TODO add custom loss functions
+    # TODO remove again
+    # print(loss.shape, loss.dim())
+    # print(loss)
 
-    # filter losses to exclude worst percentile (loss_percentile_excl_from_mean)
+    # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
     if loss_percentile_excl_from_mean is not None:
         if criterion.reduction != "none":
             raise ValueError(
