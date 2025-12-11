@@ -9,8 +9,20 @@ from typing import Iterable
 
 import torch
 import torch.nn as nn
+import warnings
 
-from ..layers.positional_encoding import PositionalEncoding
+import sys
+from pathlib import Path
+parent_folder = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(parent_folder))
+from layers.positional_encoding import PositionalEncoding
+
+import os
+os.environ["DLOMIX_BACKEND"] = "pytorch"
+
+from dlomix.models.prosit_torch import Concatenate
+from dlomix.data.processing.feature_extractors import FEATURE_EXTRACTORS_PARAMETERS
+from dlomix.models.prosit_torch import PrositIntensityPredictor
 
 # from depthcharge.encoders import (
 #     FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
@@ -28,6 +40,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
     Author: Ayla Schröder
     """
 
+    PTM_INPUT_KEYS = [*FEATURE_EXTRACTORS_PARAMETERS.keys()]
+
     def __init__(
         self,
         max_seq_len: int,
@@ -44,6 +58,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
         sigmoid_final_activation: bool = False,
+        sequence_key: str = "modified_sequence", # added from Prosit -> TODO add documentation
+        use_ptms_for_prediction: bool = True, # added from Prosit -> TODO add documentation
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -86,6 +102,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.num_charges = num_charges
         self.model_flavour = model_flavour
         self.sigmoid_final_activation = sigmoid_final_activation
+
+        self.sequence_key = sequence_key
+        self.use_ptms_for_prediction = use_ptms_for_prediction
 
         self.total_metadata_features = scalar_meta_features_count
 
@@ -130,11 +149,17 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             d_model=self.embedding_output_dim, max_seq_length=self.max_seq_len
         )
 
+        # embedding is twice as long when PTMs used
+        if self.use_ptms_for_prediction:
+            self.transformer_input_dim = self.embedding_output_dim * 2
+        else:
+            self.transformer_input_dim = self.embedding_output_dim
+
         # instantiate a list of TransformerEncoder layers
         self.encoder_layers = nn.ModuleList(
             [
                 nn.TransformerEncoderLayer(  # using pre-defined module
-                    d_model=self.embedding_output_dim,
+                    d_model=self.transformer_input_dim,
                     nhead=self.num_heads,
                     dim_feedforward=self.ff_dim,
                     dropout=self.transformer_dropout,
@@ -201,7 +226,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # Joels & Victors ideas & tests - without the optional part:
         # dense layer to bring the dimensions down to # of charge states, but still as a matrix of sequence length
         self.final_dense = nn.Linear(
-            in_features=self.embedding_output_dim, out_features=self.num_charges
+            in_features=self.transformer_input_dim, out_features=self.num_charges
         )
 
         # activation - different options depending on prediction task
@@ -231,10 +256,27 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             raise ValueError(
                 "you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'"
             )
+        
+        
+        # TODO make more modular by adding arguments to set values
+        # same as Prosit architecture
+        self.ptm_input_encoder, self.ptm_aa_fusion = None, None
+        if self.use_ptms_for_prediction:
+            self.ptm_input_encoder = nn.Sequential(
+                Concatenate(dim=-1),
+                nn.Linear(in_features=6 * 2, out_features=1024), # self.regressor_layer_size // 2
+                nn.Dropout(0.3), # self.dropout_rate
+                nn.Linear(in_features=1024, out_features=self.embedding_output_dim * 4),
+                nn.Dropout(0.3),
+                nn.Linear(in_features=self.embedding_output_dim * 4, out_features=self.embedding_output_dim),
+                nn.Dropout(0.3)
+            )
+
+            self.ptm_aa_fusion = Concatenate(dim=-1)
 
     def forward(
         self,
-        src: torch.Tensor,
+        inputs: dict,
         list_of_scalar_meta_tensors: Iterable = None,
         list_of_categorical_meta_tensors: Iterable = None,
     ) -> torch.Tensor:
@@ -250,8 +292,38 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         Author: Ayla Schröder
         """
+        # from dlomix.models.prosit_torch.py
+        encoded_ptm = None
+        if not isinstance(inputs, dict):
+            peptides_in = inputs
+        else:
+            peptides_in = inputs.pop(self.sequence_key)
+
+            # read PTM features from the input dict
+            ptm_ac_features = PrecursorChargeStateTransformerEncoder._collect_values_from_inputs_if_exists(
+                self, inputs, PrecursorChargeStateTransformerEncoder.PTM_INPUT_KEYS
+            )
+
+            if self.ptm_input_encoder and len(ptm_ac_features) > 0:
+                #logger.debug("PTM features: ")
+                #for f in ptm_ac_features:
+                    #logger.debug(f.shape)
+                encoded_ptm = self.ptm_input_encoder(ptm_ac_features)
+            elif self.use_ptms_for_prediction:
+                warnings.warn(
+                    f"PTM features enabled and following PTM features are expected in the PCS Transformer PTM model: {PrecursorChargeStateTransformerEncoder.PTM_INPUT_KEYS}. The actual input passed to the model contains the following keys: {list(inputs.keys())}. Falling back to no PTM features."
+                )
+
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
-        x = self.positional_encoding(self.encoder_embedding(src))
+        x = self.positional_encoding(self.encoder_embedding(peptides_in))
+
+        # encoding of PTMs and concatenation with encoded sequences
+        # output shape: (batch_size, seq_length, embedding_output_dim * 2) -> TODO check that really batch_size
+        if self.ptm_aa_fusion and encoded_ptm is not None:
+            #logger.debug("before ptm fusion: %s", x.shape)
+            #logger.debug("before ptm fusion enc ptm: %s", encoded_ptm.shape)
+            x = self.ptm_aa_fusion([x, encoded_ptm])
+            #logger.debug("concatenated after fusion: %s", x.shape)
 
         # "early" metadata integration before transformer encoder
         if self.total_metadata_features > 0:
@@ -318,3 +390,23 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         )
 
         return csd_prediction
+    
+    
+    def _collect_values_from_inputs_if_exists(self, inputs, keys_mapping):
+        collected_values = []
+
+        keys = []
+        if isinstance(keys_mapping, dict):
+            keys = keys_mapping.values()
+
+        elif isinstance(keys_mapping, list):
+            keys = keys_mapping
+
+        for key_in_inputs in keys:
+            # get the input under the specified key if exists
+            single_input = inputs.get(key_in_inputs, None)
+            if single_input is not None:
+                if single_input.ndim == 1:
+                    single_input = torch.unsqueeze(single_input, axis=-1)
+                collected_values.append(single_input)
+        return collected_values

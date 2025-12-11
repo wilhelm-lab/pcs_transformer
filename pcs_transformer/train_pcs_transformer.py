@@ -20,12 +20,14 @@ import torch
 import torch.optim as optim
 import wandb
 import yaml
+import pickle
+import re
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 from dlomix.data.charge_state import ChargeStateDataset
 from tqdm.auto import tqdm
 
-from pcs_transformer import PrecursorChargeStateTransformerEncoder
-from pcs_transformer.utils import (
+from model import PrecursorChargeStateTransformerEncoder
+from utils import (
     EarlyStopper,
     apply_eval_metrics_batchwise,
     calc_loss,
@@ -129,7 +131,13 @@ def _train_one_epoch(
         train_label = batch[data_column_kwargs["label_column"]].to(
             device, dtype=torch.float32
         )
-
+        # TODO add data_column_kwargs for those too
+        atom_loss = batch["mod_loss"].to(
+            device, dtype=torch.float32
+        )
+        atom_gain = batch["mod_gain"].to(
+            device, dtype=torch.float32
+        )
         scalar_meta, cat_meta = metadata_tensor_collector(
             batch, data_column_kwargs["model_features"], device
         )
@@ -137,7 +145,7 @@ def _train_one_epoch(
         optimizer.zero_grad()
 
         prediction = model(
-            src=train_seq,
+            inputs={data_column_kwargs["sequence_column"]: train_seq, 'mod_loss': atom_loss, 'mod_gain': atom_gain},
             list_of_scalar_meta_tensors=scalar_meta,
             list_of_categorical_meta_tensors=cat_meta,
         )
@@ -203,13 +211,20 @@ def _validate_one_epoch(
             val_label = val_batch[data_column_kwargs["label_column"]].to(
                 device, dtype=torch.float32
             )
+            # TODO add data_column_kwargs for those too
+            atom_loss = val_batch["mod_loss"].to(
+                device, dtype=torch.float32
+            )
+            atom_gain = val_batch["mod_gain"].to(
+                device, dtype=torch.float32
+            )
 
             scalar_meta, cat_meta = metadata_tensor_collector(
                 val_batch, data_column_kwargs["model_features"], device
             )
 
             val_prediction = model(
-                src=val_seq,
+                inputs={data_column_kwargs["sequence_column"]: val_seq, 'mod_loss': atom_loss, 'mod_gain': atom_gain},
                 list_of_scalar_meta_tensors=scalar_meta,
                 list_of_categorical_meta_tensors=cat_meta,
             )
@@ -338,12 +353,13 @@ def train_val_pipeline(hyperparameters):
         )
         pcs_transformer_encoder.to(device)  # send the model to device
 
-        # create model summary table & model graph (needs example data)
-        model_summary_n_graph(
-            pcs_transformer_encoder,
-            tmp_input_data,
-            config.general["output_dir"],
-        )
+        # create model summary table & model graph (needs example data) -> only if no PTMs used
+        if not config['model']['use_ptms_for_prediction'] or config['model']['use_ptms_for_prediction'] is None:
+            model_summary_n_graph(
+                pcs_transformer_encoder,
+                tmp_input_data,
+                config.general["output_dir"],
+            )
 
         # initialize loss criterion (either of choice or default per model flavour)
         if config.loss["loss_percentile_excl_from_mean"] is not None:
@@ -421,7 +437,7 @@ def train_val_pipeline(hyperparameters):
                 eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
             ):
                 break
-
+        
         # restore best model if available
         best_model_state = early_stopper.best_model_state
         if best_model_state is not None:
@@ -443,6 +459,41 @@ def train_val_pipeline(hyperparameters):
         wandb.finish()
         if wandb.run is not None:
             shutil.rmtree(wandb.run.dir)  # Delete the local W&B run directory
+
+def additional_modifications_to_alphabet():
+
+    # add modifications that are important but not present in PTMS_ALPHABET
+    PTMS_ALPHABET["C[UNIMOD:6]"] = 57
+    PTMS_ALPHABET["[UNIMOD:27]-"] = 58
+    PTMS_ALPHABET["[UNIMOD:28]-"] = 59
+    PTMS_ALPHABET["[UNIMOD:36]-"] = 60
+
+    # add all possible substitutions from one amino acid to other amino acid
+    with open('/cmnfs/home/students/a.seitz/data/saved_gained_atoms.pkl', 'rb') as file:
+        gained_atoms = pickle.load(file)
+    subs = pd.read_csv('/cmnfs/home/students/a.seitz/data/aa_substitutions_list.csv')
+
+    for unimod in gained_atoms.keys():
+        if unimod in PTMS_ALPHABET.keys():
+            continue
+        if len(re.findall('UNIMOD:', unimod)) == 1:
+            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', unimod)[:-1])
+            if unimod_id not in list(subs['record_id']):
+                print(f'Not needed: {unimod}')
+                continue
+            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
+            encoded_number = PTMS_ALPHABET[orig_aa]
+        else:
+            wo_mod = re.sub(r'\[UNIMOD:\d{1,4}\]$', '', unimod)
+            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', wo_mod)[:-1])
+            if unimod_id not in list(subs['record_id']):
+                print(f'Not needed: {unimod}')
+                continue
+            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
+            mod = re.findall(r'\[UNIMOD:\d{1,4}\]$', unimod)[0]
+            encoded_number = PTMS_ALPHABET[f'{orig_aa}{mod}']
+        PTMS_ALPHABET[unimod] = encoded_number
+    return PTMS_ALPHABET
 
 
 if __name__ == "__main__":
@@ -504,6 +555,7 @@ if __name__ == "__main__":
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":
+        PTMS_ALPHABET = additional_modifications_to_alphabet()
         config["shared_of_data_n_model"][
             "alphabet"
         ] = PTMS_ALPHABET  # the dlomix constant
