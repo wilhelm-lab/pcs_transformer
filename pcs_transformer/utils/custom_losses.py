@@ -381,3 +381,55 @@ class RootCosineSimilarity(nn.Module):
         y_pred = y_pred_softmax**self.exponent
         y_true = y_true**self.exponent
         return self.loss(y_pred, y_true)
+
+
+class KLRootCosineLoss(nn.Module):
+    """
+    A composite loss combining KL divergence and Root Cosine Similarity.
+
+    The final loss is computed as:
+        loss = alpha * KL + (1 - alpha) * RootCosine
+
+    Args:
+        reduction (str): loss reduction.
+        kl_alpha (float, optional): Weight for KL divergence loss.
+            Must be in [0, 1]. Defaults to 0.5.
+        exponent (float, optional): Exponent for Root Cosine Similarity.
+            Defaults to 0.5.
+
+    Authors:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, kl_alpha=0.2, exponent=0.5):
+        super().__init__()
+        self.reduction = reduction
+        self.alpha = kl_alpha
+
+        self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
+        self.root_cosine_loss = RootCosineSimilarity(
+            reduction=self.reduction, exponent=exponent
+        )
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the weighted KL + Root Cosine Similarity loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted logits or probabilities.
+            y_true (torch.Tensor): Ground-truth labels or distributions.
+
+        Returns:
+            torch.Tensor: Scalar composite loss.
+        """
+        loss_kl = self.kldiv_loss(y_pred, y_true)
+        loss_rcos = self.root_cosine_loss(y_pred, y_true)
+
+        # print("kl:", loss_kl.shape, loss_kl.dim())
+        # print(loss_kl)
+        # print("rcos:", loss_rcos.shape, loss_rcos.dim())
+        # print(loss_rcos)
+
+        combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_rcos
+
+        return combi_loss
