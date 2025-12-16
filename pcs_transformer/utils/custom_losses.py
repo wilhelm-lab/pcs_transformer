@@ -288,10 +288,11 @@ class KLMSELoss(nn.Module):
         # print("mse:", loss_m.shape, loss_m.dim())
         # print(loss_m)
 
-        # combine the 2 losses
-        combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_m
-        # normalize (due to diffeent value ranges) TODO try this instead:
-        # combi_loss = self.alpha * loss_kl / loss_kl.detach().mean() + (1 - self.alpha) * loss_m / loss_m.detach().mean()
+        # combine the 2 losses, need to normalize (due to different value ranges)
+        combi_loss = (
+            self.alpha * loss_kl / loss_kl.detach().mean()
+            + (1 - self.alpha) * loss_m / loss_m.detach().mean()
+        )
 
         return combi_loss
 
