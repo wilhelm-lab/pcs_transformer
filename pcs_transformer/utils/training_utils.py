@@ -407,6 +407,7 @@ def train_one_epoch(
         train_step_count += len(train_seq)
         train_loss_sum += train_loss.item()
 
+        # works no longer - but also not critical
         # _log_training_batch(
         #     epoch=wandb.run.step if wandb.run is not None else 0,
         #     b_nr=b_nr,
