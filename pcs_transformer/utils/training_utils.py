@@ -9,8 +9,13 @@ from typing import Iterable, Tuple, Union
 
 import numpy as np
 import torch
+import torch.optim as optim
+from dlomix.data.charge_state import ChargeStateDataset
 from torchinfo import summary
 from torchview import draw_graph
+
+from .evaluation_utils import apply_eval_metrics_batchwise
+from .loss_utils import calc_loss
 
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
@@ -238,3 +243,274 @@ def model_summary_n_graph(
         directory=OUTDIR,
     )
     model_graph_w.visual_graph.render(format="svg")
+
+
+available_lr_scheduler = {
+    "ReduceLROnPlateau": optim.lr_scheduler.ReduceLROnPlateau,
+    "CyclicLR": optim.lr_scheduler.CyclicLR,
+}
+
+
+def initialize_lr_scheduler(optimizer, training_kwargs):
+    """Initialize LR scheduler from config.
+    Args:
+        optimizer (_type_): optimizer to be used with the scheduler
+        training_kwargs (_type_): training kwargs from config
+    Returns:
+        _type_: initialized LR scheduler
+
+    Author:
+        Ayla Schröder
+    """
+    lr_name = training_kwargs["lr_scheduler"]
+    if lr_name not in available_lr_scheduler:
+        raise NotImplementedError(
+            f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}"
+        )
+    scheduler_class = available_lr_scheduler[lr_name]
+    return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
+
+
+def get_data(config, device):
+    """Initialize dataset class and create example data for model summary & graph
+
+    data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+
+    Args:
+        config (_type_): wandb config
+        device (_type_): device to be used
+    Returns:
+        _type_: dataset class instance, example input data for model summary & graph
+
+    Author:
+        Ayla Schröder
+    """
+    data = ChargeStateDataset(
+        **config.data,
+        **config.shared_of_data_n_training,
+        **config.shared_of_data_n_model,
+    )
+
+    # create example data
+    # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+    tmp_batch = next(iter(data.tensor_train_data))
+
+    if config.shared_of_data_n_training["model_features"] is None:
+        tmp_input_data = (
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(device),
+        )  # first input to model forward call: 1 batch of encoded seq.
+    else:
+        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+        tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
+            tmp_batch, config.shared_of_data_n_training["model_features"], device
+        )
+        tmp_input_data = [
+            tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
+                device
+            ),  # first input to model forward call: 1 batch of encoded seq.
+            # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+            tmp_scalar_meta,
+            tmp_cat_meta,
+        ]
+
+    return data, tmp_input_data
+
+
+def _log_training_batch(
+    epoch, b_nr, train_seq_len, train_loss_item, scheduler, training_kwargs
+):
+    """Log training info per batch to wandb
+
+    Args:
+        epoch (_type_): current epoch
+        b_nr (_type_): current batch number
+        train_seq_len (_type_): current training step count (number of sequences seen so far)
+        train_loss_item (_type_): training loss for current batch
+        scheduler (_type_): learning rate scheduler
+        training_kwargs (_type_): training kwargs from config
+
+    Author:
+        Ayla Schröder
+    """
+    training_logging = {
+        "epoch": epoch,
+        "train_batch_nr": b_nr,
+        "train_step": train_seq_len,
+        "train_loss_per_batch": train_loss_item,
+    }
+    if training_kwargs["lr_scheduler"] == "CyclicLR":
+        scheduler.step()
+        training_logging["current_lr"] = scheduler.get_last_lr()[0]
+    wandb.log(training_logging)
+
+
+def train_one_epoch(
+    model,
+    train_loader,
+    data_column_kwargs,
+    optimizer,
+    criterion,
+    loss_percentile_excl_from_mean,
+    scheduler,
+    training_kwargs,
+    device,
+    train_step_count_start=0,
+):
+    """Train the model for one epoch
+    Args:
+        model (_type_): model to be trained
+        train_loader (_type_): training data loader
+        data_column_kwargs (_type_): data column kwargs from config
+        optimizer (_type_): optimizer to be used
+        criterion (_type_): loss criterion to be used
+        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
+        scheduler (_type_): learning rate scheduler
+        training_kwargs (_type_): training kwargs from config
+        device (_type_): device to be used
+        train_step_count_start (int, optional): starting training step count. Defaults to 0.
+    Returns:
+        _type_: sum of training losses for the epoch, updated training step count
+
+    Author:
+        Ayla Schröder
+    """
+    model.train()
+    train_step_count = train_step_count_start
+    train_loss_sum = 0.0
+
+    for b_nr, batch in enumerate(train_loader, start=1):
+        train_seq = batch[data_column_kwargs["sequence_column"]].to(
+            device, dtype=torch.long
+        )
+        train_label = batch[data_column_kwargs["label_column"]].to(
+            device, dtype=torch.float32
+        )
+
+        scalar_meta, cat_meta = metadata_tensor_collector(
+            batch, data_column_kwargs["model_features"], device
+        )
+
+        optimizer.zero_grad()
+
+        prediction = model(
+            src=train_seq,
+            list_of_scalar_meta_tensors=scalar_meta,
+            list_of_categorical_meta_tensors=cat_meta,
+        )
+
+        train_loss = calc_loss(
+            prediction, train_label, criterion, loss_percentile_excl_from_mean
+        )
+        train_loss.backward(torch.ones_like(train_loss))
+        optimizer.step()
+
+        train_step_count += len(train_seq)
+        train_loss_sum += train_loss.item()
+
+        # _log_training_batch(
+        #     epoch=wandb.run.step if wandb.run is not None else 0,
+        #     b_nr=b_nr,
+        #     train_seq_len=train_step_count,
+        #     train_loss_item=train_loss.item(),
+        #     scheduler=scheduler,
+        #     training_kwargs=training_kwargs,
+        # )
+
+    return train_loss_sum, train_step_count
+
+
+def validate_one_epoch(
+    model,
+    val_loader,
+    data_column_kwargs,
+    criterion,
+    loss_percentile_excl_from_mean,
+    training_kwargs,
+    device,
+):
+    """Validate the model for one epoch
+    Args:
+        model (_type_): model to be validated
+        val_loader (_type_): validation data loader
+        data_column_kwargs (_type_): data column kwargs from config
+        criterion (_type_): loss criterion to be used
+        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
+        training_kwargs (_type_): training kwargs from config
+        device (_type_): device to be used
+    Returns:
+        _type_: sum of validation losses for the epoch, evaluation metrics per batch
+
+    Author:
+        Ayla Schröder
+    """
+    model.eval()
+    val_loss_sum = 0.0
+    eval_metrics_per_batch = {}
+
+    if training_kwargs["metric_list"] is not None:
+        for met in training_kwargs["metric_list"]:
+            eval_metrics_per_batch[met] = 0.0
+
+    with torch.no_grad():
+        for val_batch in val_loader:
+            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(
+                device, dtype=torch.long
+            )
+            val_label = val_batch[data_column_kwargs["label_column"]].to(
+                device, dtype=torch.float32
+            )
+
+            scalar_meta, cat_meta = metadata_tensor_collector(
+                val_batch, data_column_kwargs["model_features"], device
+            )
+
+            val_prediction = model(
+                src=val_seq,
+                list_of_scalar_meta_tensors=scalar_meta,
+                list_of_categorical_meta_tensors=cat_meta,
+            )
+
+            val_loss_sum += calc_loss(
+                val_prediction, val_label, criterion, loss_percentile_excl_from_mean
+            ).item()
+
+            if training_kwargs["metric_list"] is not None:
+                eval_metrics_per_batch = apply_eval_metrics_batchwise(
+                    predicted_label=val_prediction,
+                    actual_label=val_label,
+                    eval_metrics_per_batch=eval_metrics_per_batch,
+                    device=device,
+                )
+
+    return val_loss_sum, eval_metrics_per_batch
+
+
+def compute_epoch_metrics(
+    train_loss_sum,
+    val_loss_sum,
+    train_loader_len,
+    val_loader_len,
+    eval_metrics_per_batch,
+):
+    """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior.
+    Args:
+        train_loss_sum (_type_): sum of training losses for the epoch
+        val_loss_sum (_type_): sum of validation losses for the epoch
+        train_loader_len (_type_): number of batches in the training loader
+        val_loader_len (_type_): number of batches in the validation loader
+        eval_metrics_per_batch (_type_): evaluation metrics accumulated over validation batches
+    Returns:
+        _type_: evaluation metrics for the epoch
+
+    Author:
+        Ayla Schröder
+    """
+    eval_metrics_per_epoch = {}
+    eval_metrics_per_epoch["train_loss"] = train_loss_sum / train_loader_len
+    eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
+
+    # other metrics were accumulated over validation batches
+    for key, val in eval_metrics_per_batch.items():
+        eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+
+    return eval_metrics_per_epoch
