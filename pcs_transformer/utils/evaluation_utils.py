@@ -31,8 +31,11 @@ from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    CRPSLoss,
     EuclideanDistanceLoss,
+    JSDivergenceLoss,
     RootCosineSimilarity,
+    WassersteinLoss,
 )
 
 
@@ -137,6 +140,7 @@ def apply_eval_metrics_per_seq(
 
     Author: Ayla Schröder
     """
+    # TODO clean this up, also via dict - need to handle diff. params required for certain metrics
 
     if "euclid_dist" in eval_metrics_per_seq.keys():
         ed = EuclideanDistanceLoss(reduction="none").to(device)
@@ -192,14 +196,15 @@ def apply_eval_metrics_per_seq(
     if "kl_div" in eval_metrics_per_seq.keys():
         kl = AdjustedKLDivLoss(reduction="none").to(device)
         eval_metrics_per_seq["kl_div"].append(kl(predicted_label, actual_label))
-
-    # if "js_div" in eval_metrics_per_seq.keys():
-    #     js_div = JensenShannonDivergence(reduction="none").to(device)
-    #     # might need s.th. like:
-    #     # F.log_softmax(
-    #     #     predicted_label, dim=1
-    #     # ),  # input needs to be in log-probabilities
-    #     eval_metrics_per_seq["js_div"].append(js_div(predicted_label, actual_label))
+    if "js_div" in eval_metrics_per_seq.keys():
+        js = JSDivergenceLoss(reduction="none").to(device)
+        eval_metrics_per_seq["js_div"].append(js(predicted_label, actual_label))
+    if "wasserstein" in eval_metrics_per_seq.keys():
+        ws = WassersteinLoss(reduction="none").to(device)
+        eval_metrics_per_seq["wasserstein"].append(ws(predicted_label, actual_label))
+    if "crps" in eval_metrics_per_seq.keys():
+        crps = CRPSLoss(reduction="none").to(device)
+        eval_metrics_per_seq["crps"].append(crps(predicted_label, actual_label))
 
     if "spectral_angle" in eval_metrics_per_seq.keys():
         eval_metrics_per_seq["spectral_angle"].append(
@@ -207,8 +212,6 @@ def apply_eval_metrics_per_seq(
         )
 
     # TODO add more evaluation metrics
-    # e.g. add Hinge loss w/ multiclass_mode='one-vs-all'
-    # e.g. Hamming distance for observed CSD case
 
     return eval_metrics_per_seq
 

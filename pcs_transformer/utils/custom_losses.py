@@ -533,3 +533,44 @@ class JSDivergenceLoss(nn.Module):
             return loss.sum()
         else:
             return loss
+
+
+class CRPSLoss(nn.Module):
+    """
+    Continuous Ranked Probability Score (CRPS) for discrete ordered distributions.
+
+    Args:
+        reduction (str): 'mean', 'sum', or 'none'
+    """
+
+    def __init__(self, reduction):
+        super().__init__()
+        assert reduction in ("mean", "sum", "none")
+        self.reduction = reduction
+
+    def forward(self, y_pred, y_true):
+        """
+        Args:
+            y_pred (Tensor): logits, shape (N, C)
+            y_true (Tensor): target distributions, shape (N, C)
+
+        Returns:
+            CRPS loss
+        """
+
+        # Convert logits to probabilities
+        p_pred = F.softmax(y_pred, dim=1)
+
+        # Compute CDFs
+        cdf_pred = torch.cumsum(p_pred, dim=1)
+        cdf_true = torch.cumsum(y_true, dim=1)
+
+        # CRPS per sample
+        loss = torch.sum((cdf_pred - cdf_true) ** 2, dim=1)
+
+        if self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            return loss

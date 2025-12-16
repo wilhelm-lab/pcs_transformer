@@ -12,6 +12,7 @@ from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    CRPSLoss,
     EuclideanDistanceLoss,
     JSDivergenceLoss,
     KLMSELoss,
@@ -35,6 +36,7 @@ available_losses = {
     "kl_root_cos_loss": KLRootCosineLoss,
     "wasserstein_loss": WassersteinLoss,
     "js_div_loss": JSDivergenceLoss,
+    "crps_loss": CRPSLoss,
     # TODO add more (custom) losses here
 }
 
