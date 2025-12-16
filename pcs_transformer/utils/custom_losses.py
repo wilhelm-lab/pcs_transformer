@@ -1,8 +1,7 @@
 """custom loss methods developed during MP25 & adjusted to allow for no loss reduction
 
-Authors: Ayla Schröder, Adrian Hölzlwimmer
+Author: Ayla Schröder
 """
-import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -178,6 +177,34 @@ class AdjustedMAELoss(nn.Module):
         return loss_per_seq
 
 
+class SoftCrossEntropyLoss(nn.Module):
+    """
+    Cross Entropy Loss for soft labels with customizable reduction.
+    Args:
+        reduction (str): Specifies the reduction to apply to the output:
+            - "mean": Returns mean loss.
+            - "sum": Returns summed loss.
+            - "none": Returns element-wise loss.
+    """
+
+    def __init__(self, reduction):
+        super().__init__()
+        self.reduction = reduction
+
+    def forward(self, y_pred, y_true):
+        # apply log_softmax to pred. before calc. cross entropy
+        y_pred_log_softmax = F.log_softmax(y_pred, dim=1)
+        loss = -(y_true * y_pred_log_softmax).sum(dim=1)
+
+        if self.reduction == "mean":
+            loss = loss.mean()
+        elif self.reduction == "sum":
+            loss = loss.sum()
+        # else: "none" --> no reduction
+
+        return loss
+
+
 class AdjustedKLDivLoss(nn.Module):
     """
     Kullback-Leibler Divergence (KLDiv) Loss with customizable reduction.
@@ -196,16 +223,14 @@ class AdjustedKLDivLoss(nn.Module):
         self.reduction = reduction
 
         if self.reduction == "mean":
-            self._kldiv_module = nn.KLDivLoss(reduction="batchmean")
+            self.kldiv_loss = nn.KLDivLoss(reduction="batchmean")
         else:
-            self._kldiv_module = nn.KLDivLoss(reduction=self.reduction)
-        # wrapper that applies log_softmax to predictions before KLDivLoss
-        self.kldiv_loss = lambda predictions, true_label: self._kldiv_module(
-            F.log_softmax(predictions, dim=1), true_label
-        )
+            self.kldiv_loss = nn.KLDivLoss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
-        loss_kl = self.kldiv_loss(y_pred, y_true)
+        # apply log_softmax to predictions before passing to KLDivLoss - required to have probability distribution
+        y_pred_log_softmax = F.log_softmax(y_pred, dim=1)
+        loss_kl = self.kldiv_loss(y_pred_log_softmax, y_true)
 
         if self.reduction == "none":
             # KL output is 2D in case no reduction - need to reduce charge dimension
@@ -228,7 +253,6 @@ class KLMSELoss(nn.Module):
         scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
 
     Authors:
-        Adrian Hölzlwimmer
         Ayla Schröder
     """
 
@@ -254,7 +278,9 @@ class KLMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-        loss_m = self.mse_loss(y_pred, y_true)
+        # to make MSE & KLDiv comparable (same space: probab.), apply softmax to predictions before MSE calculation
+        y_pred_softmax = F.softmax(y_pred, dim=1)
+        loss_m = self.mse_loss(y_pred_softmax, y_true)
         loss_kl = self.kldiv_loss(y_pred, y_true)
 
         # print("kl:", loss_kl.shape, loss_kl.dim())
@@ -264,6 +290,8 @@ class KLMSELoss(nn.Module):
 
         # combine the 2 losses
         combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_m
+        # normalize (due to diffeent value ranges) TODO try this instead:
+        # combi_loss = self.alpha * loss_kl / loss_kl.detach().mean() + (1 - self.alpha) * loss_m / loss_m.detach().mean()
 
         return combi_loss
 
@@ -284,7 +312,6 @@ class CosineLoss(nn.Module):
             Defaults to 1.
 
     Authors:
-        Adrian Hölzlwimmer
         Ayla Schröder
     """
 
@@ -317,7 +344,7 @@ class CosineLoss(nn.Module):
 
 class RootCosineSimilarity(nn.Module):
     """
-    Cosine similarity loss applied on root-transformed vectors.
+    Cosine similarity loss applied on root-transformed vectors. Aka Hellinger/Bhattacharyya similarity loss.
 
     Raises predictions and targets to the given exponent before computing cosine
     similarity loss. Useful when working with skewed distributions.
@@ -327,7 +354,6 @@ class RootCosineSimilarity(nn.Module):
             raised before comparison. Defaults to 0.5.
 
     Authors:
-        Adrian Hölzlwimmer
         Ayla Schröder
     """
 
@@ -348,76 +374,9 @@ class RootCosineSimilarity(nn.Module):
         Returns:
             torch.Tensor: Scalar or tensor cosine similarity loss.
         """
-        y_pred = y_pred**self.exponent
+        # need to apply softmax to predictions before calc. square root to generate a probability distribution
+        y_pred_softmax = F.softmax(y_pred, dim=1)
+
+        y_pred = y_pred_softmax**self.exponent
         y_true = y_true**self.exponent
         return self.loss(y_pred, y_true)
-
-
-def pre_loss_norm(batch_vector, ntype=None, epsilon=1e-5):
-    """
-    Applies different normalization strategies to a batch of vectors.
-
-    Args:
-        batch_vector (torch.Tensor): The input tensor to normalize. Expected shape is
-            `(batch_size, num_features)` or similar.
-        ntype (str, optional): Type of normalization to apply.
-            Supported options:
-                - "softmax": Applies softmax normalization along the last dimension.
-                - "ntoz": Negative-to-zero normalization. Negative values are set to
-                  zero, and the remaining positive values are normalized row-wise.
-                - "ntoe": Negative-to-epsilon normalization. Negative values are replaced
-                  by a small epsilon, and the resulting values are normalized row-wise.
-                - None: If no normalization type is specified, returns the input tensor
-                  unchanged.
-        epsilon (float, optional): Small constant used to replace negative values when
-            `ntype="ntoe"`. Defaults to `1e-5`.
-
-    Returns:
-        torch.Tensor: Normalized tensor based on the specified normalization type.
-
-    Examples:
-        >>> import torch
-        >>> x = torch.tensor([[-1.0, 2.0, 3.0], [0.0, -2.0, 5.0]])
-        >>> norm(x, ntype="softmax")
-        tensor([[0.0159, 0.1173, 0.8668],
-                [0.0413, 0.0056, 0.9531]])
-
-        >>> norm(x, ntype="ntoz")
-        tensor([[0.0000, 0.4000, 0.6000],
-                [0.0000, 0.0000, 1.0000]])
-
-        >>> norm(x, ntype="ntoe")
-        tensor([[1.9999e-06, 0.4000, 0.6000],
-                [1.9999e-06, 1.9999e-06, 1.0000]])
-
-    Author:
-        Adrian Hölzlwimmer
-    """
-    if ntype == "softmax":
-        return F.softmax(batch_vector, dim=-1)
-
-    # negative to zero
-    if ntype == "ntoz":
-        bvector_relu = F.relu(batch_vector)  # Zero-out negative values
-        row_sums = bvector_relu.sum(
-            dim=-1, keepdim=True
-        )  # Normalize only positive values (row-wise)
-        normalized_vector = torch.where(
-            row_sums > 0, bvector_relu / row_sums, bvector_relu
-        )
-        return normalized_vector
-
-    # negative to epsilon
-    if ntype == "ntoe":
-        bvector_epsilon = torch.where(
-            batch_vector > 0, batch_vector, torch.full_like(batch_vector, epsilon)
-        )
-        row_sums = bvector_epsilon.sum(
-            dim=-1, keepdim=True
-        )  # Normalize only positive values (row-wise)
-        normalized_vector = torch.where(
-            row_sums > 0, bvector_epsilon / row_sums, bvector_epsilon
-        )
-        return normalized_vector
-
-    return batch_vector
