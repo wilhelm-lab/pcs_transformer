@@ -2,6 +2,7 @@
 
 Author: Ayla Schröder
 """
+import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -433,3 +434,102 @@ class KLRootCosineLoss(nn.Module):
         combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_rcos
 
         return combi_loss
+
+
+class WassersteinLoss(nn.Module):
+    """
+    Earth Mover's Distance (1-Wasserstein) loss for discrete 1D distributions.
+    Captures order
+
+    Args:
+        reduction (str): 'mean', 'sum', or 'none'
+        eps (float): numerical stability constant
+    """
+
+    def __init__(self, reduction, eps=1e-8):
+        super().__init__()
+        assert reduction in ("mean", "sum", "none")
+        self.reduction = reduction
+        self.eps = eps
+
+    def forward(self, y_pred, y_true):
+        """
+        Args:
+            y_pred (Tensor): logits, shape (N, C)
+            y_true (Tensor): target distributions, shape (N, C)
+
+        Returns:
+            Wasserstein distance loss
+        """
+
+        # Convert logits to probabilities
+        p_pred = F.softmax(y_pred, dim=1)
+        p_pred = torch.clamp(p_pred, min=self.eps)
+
+        # Ensure target is valid
+        p_true = torch.clamp(y_true, min=self.eps)
+
+        # Compute CDFs
+        cdf_pred = torch.cumsum(p_pred, dim=1)
+        cdf_true = torch.cumsum(p_true, dim=1)
+
+        # Wasserstein distance
+        loss = torch.sum(torch.abs(cdf_pred - cdf_true), dim=1)
+
+        if self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            return loss
+
+
+class JSDivergenceLoss(nn.Module):
+    """
+    Jensen-Shannon Divergence loss.
+
+    Args:
+        reduction (str): 'mean', 'sum', or 'none'
+        eps (float): numerical stability constant
+    """
+
+    def __init__(self, reduction, eps=1e-8):
+        super().__init__()
+        assert reduction in ("mean", "sum", "none")
+        self.reduction = reduction
+        self.eps = eps
+
+    def forward(self, y_pred, y_true):
+        """
+        Args:
+            y_pred (Tensor): logits, shape (N, C)
+            y_true (Tensor): target distributions, shape (N, C)
+
+        Returns:
+            JS divergence loss
+        """
+
+        # Convert logits to probabilities
+        p = F.softmax(y_pred, dim=1)
+        p = torch.clamp(p, min=self.eps)
+
+        # Target distribution
+        q = torch.clamp(y_true, min=self.eps)
+
+        # Mixture distribution
+        m = 0.5 * (p + q)
+
+        # KL(p || m)
+        kl_pm = torch.sum(p * (torch.log(p) - torch.log(m)), dim=1)
+
+        # KL(q || m)
+        kl_qm = torch.sum(q * (torch.log(q) - torch.log(m)), dim=1)
+
+        loss = 0.5 * (kl_pm + kl_qm)
+
+        if self.reduction == "mean":
+            return loss.mean()
+        elif self.reduction == "sum":
+            return loss.sum()
+        else:
+            return loss

@@ -13,9 +13,12 @@ from .custom_losses import (
     AdjustedMSELoss,
     CosineLoss,
     EuclideanDistanceLoss,
+    JSDivergenceLoss,
     KLMSELoss,
+    KLRootCosineLoss,
     RootCosineSimilarity,
     SoftCrossEntropyLoss,
+    WassersteinLoss,
 )
 
 available_losses = {
@@ -29,6 +32,9 @@ available_losses = {
     "root_cosine_similarity_loss": RootCosineSimilarity,
     "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
     "soft_cross_entropy_loss": SoftCrossEntropyLoss,
+    "kl_root_cos_loss": KLRootCosineLoss,
+    "wasserstein_loss": WassersteinLoss,
+    "js_div_loss": JSDivergenceLoss,
     # TODO add more (custom) losses here
 }
 
