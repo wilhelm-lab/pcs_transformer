@@ -3,12 +3,66 @@
 Author: Ayla Schröder
 """
 
+import random
 from pathlib import Path
 from typing import Iterable, Tuple, Union
 
+import numpy as np
 import torch
 from torchinfo import summary
 from torchview import draw_graph
+
+
+def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
+    """save training checkpoint
+    Args:
+        path (Path): path to save the checkpoint
+        model: model to save
+        optimizer: optimizer to save
+        scheduler: scheduler to save
+        epoch: current epoch number
+    """
+    torch.save(
+        {
+            "epoch": epoch,
+            "model_state": model.state_dict(),
+            "optimizer_state": optimizer.state_dict(),
+            "scheduler_state": scheduler.state_dict() if scheduler else None,
+            "torch_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state_all(),
+            "numpy_rng": np.random.get_state(),
+            "python_rng": random.getstate(),
+        },
+        path,
+    )
+
+
+def load_checkpoint(path: Path, model, optimizer, scheduler):
+    """load training checkpoint
+    Args:
+        path (Path): path to load the checkpoint from
+        model: initialized model to load the state into
+        optimizer: initialized optimizer to load the state into
+        scheduler: initialized scheduler to load the state into
+
+    Returns:
+        epoch: epoch to resume from
+    """
+    ckpt = torch.load(path, map_location="cpu")
+
+    model.load_state_dict(ckpt["model_state"])
+    optimizer.load_state_dict(ckpt["optimizer_state"])
+
+    if ckpt["scheduler_state"] and scheduler:
+        scheduler.load_state_dict(ckpt["scheduler_state"])
+
+    epoch = ckpt["epoch"]
+    torch.set_rng_state(ckpt["torch_rng"])
+    torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
+    np.random.set_state(ckpt["numpy_rng"])
+    random.setstate(ckpt["python_rng"])
+
+    return epoch
 
 
 class EarlyStopper:
@@ -33,7 +87,9 @@ class EarlyStopper:
         self.min_validation_loss = float("inf")
         self.best_model_state = None
 
-    def early_stop(self, validation_loss: float, model: torch.nn.Module) -> bool:
+    def early_stop(
+        self, validation_loss, model, optimizer, scheduler, epoch, path: Path
+    ) -> bool:
         """Check if the validation loss has improved and update the model state accordingly
 
         Args:
@@ -48,6 +104,14 @@ class EarlyStopper:
             self.min_validation_loss = validation_loss
             self.epochs_wo_improvement = 0
             self.best_model_state = model.state_dict()
+            # save best model state
+            save_checkpoint(
+                path=path / "checkpoint_best_model.pt",
+                model=model,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+            )
 
         # val loss is increasing again (more than just fluctuation)
         elif validation_loss > (self.min_validation_loss + self.min_delta):

@@ -32,6 +32,7 @@ from pcs_transformer.utils import (
     initialize_loss_criterion,
     metadata_tensor_collector,
     model_summary_n_graph,
+    save_checkpoint,
 )
 
 available_lr_scheduler = {
@@ -418,9 +419,23 @@ def train_val_pipeline(hyperparameters):
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
             if early_stopper.early_stop(
-                eval_metrics_per_epoch["val_loss"], pcs_transformer_encoder
+                validation_loss=eval_metrics_per_epoch["val_loss"],
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+                path=Path(config.general["output_dir"]),
             ):
                 break
+
+            # rolling checkpoint saving per epoch
+            save_checkpoint(
+                path=Path(config.general["output_dir"]) / "checkpoint.pt",
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+            )
 
         # restore best model if available
         best_model_state = early_stopper.best_model_state
