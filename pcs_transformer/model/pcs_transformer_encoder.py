@@ -146,7 +146,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             embedding_dim=self.embedding_output_dim,
         )
         self.positional_encoding = PositionalEncoding(
-            d_model=self.embedding_output_dim, max_seq_length=self.max_seq_len
+            d_model=self.embedding_output_dim * 2, max_seq_length=self.max_seq_len
         )
 
         # embedding is twice as long when PTMs used
@@ -219,7 +219,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             self.combined_metadata_activation = nn.ReLU()
             self.combined_metadata_linear2 = nn.Linear(
                 in_features=self.metadata_embedding_dim,
-                out_features=self.embedding_output_dim,
+                out_features=self.transformer_input_dim,
             )
             # TODO check if dropout helps here, Victor did it, Daniel not
 
@@ -315,7 +315,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 )
 
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
-        x = self.positional_encoding(self.encoder_embedding(peptides_in))
+        x = self.encoder_embedding(peptides_in)
 
         # encoding of PTMs and concatenation with encoded sequences
         # output shape: (batch_size, seq_length, embedding_output_dim * 2) -> TODO check that really batch_size
@@ -324,6 +324,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             #logger.debug("before ptm fusion enc ptm: %s", encoded_ptm.shape)
             x = self.ptm_aa_fusion([x, encoded_ptm])
             #logger.debug("concatenated after fusion: %s", x.shape)
+        
+        x = self.positional_encoding(x)
 
         # "early" metadata integration before transformer encoder
         if self.total_metadata_features > 0:
