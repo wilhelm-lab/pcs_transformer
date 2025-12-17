@@ -30,6 +30,7 @@ from model import PrecursorChargeStateTransformerEncoder
 from utils import (
     EarlyStopper,
     apply_eval_metrics_batchwise,
+    global_multiclass_classification_eval_metrices,
     calc_loss,
     initialize_loss_criterion,
     metadata_tensor_collector,
@@ -131,7 +132,7 @@ def _train_one_epoch(
         train_label = batch[data_column_kwargs["label_column"]].to(
             device, dtype=torch.float32
         )
-        # TODO add data_column_kwargs for those too
+        # TODO add argument data_column_kwargs for those too
         atom_loss = batch["mod_loss"].to(
             device, dtype=torch.float32
         )
@@ -233,13 +234,36 @@ def _validate_one_epoch(
                 val_prediction, val_label, criterion, loss_percentile_excl_from_mean
             ).item()
 
-            if training_kwargs["metric_list"] is not None:
-                eval_metrics_per_batch = apply_eval_metrics_batchwise(
-                    predicted_label=val_prediction,
-                    actual_label=val_label,
-                    eval_metrics_per_batch=eval_metrics_per_batch,
-                    device=device,
-                )
+            # compute global classification metrics
+            eval_metrics_per_batch = {}
+            for metric in training_kwargs["metric_list"]:
+                eval_metrics_per_batch[metric] = 0.0
+            
+            # TODO get predicted cs as single column
+            predicted_dom = [int(torch.argmax(pred) + 1) for pred in val_prediction]
+            dom_label = [int(torch.argmax(label) + 1) for label in val_batch['dominant_cs_vector']]
+            # prepare inputs for Multiclass classification metrics
+            actual_cs = torch.tensor(dom_label).to(device=device)  # true charge states
+            pred_cs = torch.tensor(predicted_dom).to(device=device)        # predicted charge states
+
+            # compute global classification metrics & add to metrics dict
+            eval_metrics_per_batch = global_multiclass_classification_eval_metrices(
+                outpath='', #OUTDIR / f"confusion_matrices/{model_name}{orig_dataset_name}{best_pxd_id}_confusion_matrix",
+                predicted_label=pred_cs,
+                actual_label=actual_cs, 
+                global_eval_metrics=eval_metrics_per_batch,
+                nr_of_charge_states=7,
+                device=device,
+            )
+
+            '''if training_kwargs["metric_list"] is not None:
+                for predicted_label, actual_label in zip(val_prediction, val_label):
+                    eval_metrics_per_batch = global_multiclass_classification_eval_metrices(
+                        predicted_label=val_prediction,
+                        actual_label=val_label,
+                        eval_metrics_per_batch=eval_metrics_per_batch,
+                        device=device,
+                    )'''
 
     return val_loss_sum, eval_metrics_per_batch
 
@@ -460,7 +484,7 @@ def train_val_pipeline(hyperparameters):
         if wandb.run is not None:
             shutil.rmtree(wandb.run.dir)  # Delete the local W&B run directory
 
-def additional_modifications_to_alphabet():
+def additional_modifications_to_alphabet(PTMS_ALPHABET):
 
     # add modifications that are important but not present in PTMS_ALPHABET
     PTMS_ALPHABET["C[UNIMOD:6]"] = 57
@@ -555,7 +579,7 @@ if __name__ == "__main__":
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":
-        PTMS_ALPHABET = additional_modifications_to_alphabet()
+        PTMS_ALPHABET = additional_modifications_to_alphabet(PTMS_ALPHABET)
         config["shared_of_data_n_model"][
             "alphabet"
         ] = PTMS_ALPHABET  # the dlomix constant
