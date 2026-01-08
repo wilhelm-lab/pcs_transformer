@@ -37,7 +37,9 @@ class EuclideanDistanceLoss(nn.Module):
         Returns:
             torch.Tensor: euclidean distance loss.
         """
-        loss = self.euclid_loss(y_pred, y_true)
+        # softmax have both tensors to probab. space
+        y_pred_softmax = F.softmax(y_pred, dim=1)
+        loss = self.euclid_loss(y_pred_softmax, y_true)
 
         if self.reduction == "none":
             # single value per sequence
@@ -88,8 +90,10 @@ class AdjustedMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scaled MSE loss.
         """
+        # softmax have both tensors to probab. space
+        y_pred_softmax = F.softmax(y_pred, dim=1)
         # scale first, then compute MSE
-        y_pred = y_pred * self.scale_factor
+        y_pred = y_pred_softmax * self.scale_factor
         y_true = y_true * self.scale_factor
 
         loss = self.mse_loss(y_pred, y_true)
@@ -150,8 +154,10 @@ class AdjustedMAELoss(nn.Module):
         Returns:
             torch.Tensor: Scaled MAE loss.
         """
+        # softmax have both tensors to probab. space
+        y_pred_softmax = F.softmax(y_pred, dim=1)
         # scale first, then compute MAE
-        y_pred = y_pred * self.scale_factor
+        y_pred = y_pred_softmax * self.scale_factor
         y_true = y_true * self.scale_factor
 
         loss = self.mae_loss(y_pred, y_true)
@@ -279,9 +285,7 @@ class KLMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-        # to make MSE & KLDiv comparable (same space: probab.), apply softmax to predictions before MSE calculation
-        y_pred_softmax = F.softmax(y_pred, dim=1)
-        loss_m = self.mse_loss(y_pred_softmax, y_true)
+        loss_m = self.mse_loss(y_pred, y_true)  # softmax applied inside AdjustedMSELoss
         loss_kl = self.kldiv_loss(y_pred, y_true)
 
         # print("kl:", loss_kl.shape, loss_kl.dim())
