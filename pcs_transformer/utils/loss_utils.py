@@ -15,7 +15,7 @@ from .custom_losses import (
     EuclideanDistanceLoss,
     KLMSELoss,
     RootCosineSimilarity,
-    pre_loss_norm,
+    SoftCrossEntropyLoss,
 )
 
 available_losses = {
@@ -23,13 +23,13 @@ available_losses = {
     "binary_cross_entropy_loss": nn.BCELoss,  # for obs. CSs, TODO not yet tried
     "mse_loss": AdjustedMSELoss,
     "mae_loss": AdjustedMAELoss,
-    # "cosine_embedding_loss": nn.CosineEmbeddingLoss,
     "euclidean_distance_loss": EuclideanDistanceLoss,
     "kl_div_loss": AdjustedKLDivLoss,
     "kl_mse_loss": KLMSELoss,
     "root_cosine_similarity_loss": RootCosineSimilarity,
     "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
-    # TODO add more custom losses here
+    "soft_cross_entropy_loss": SoftCrossEntropyLoss,
+    # TODO add more (custom) losses here
 }
 
 
@@ -101,27 +101,6 @@ def calc_loss(
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
-
-    # elif isinstance(criterion, nn.CosineEmbeddingLoss):
-    #     # CosineEmbeddingLoss: loss = 1 - cos(x1, x2), if y=1 (y is annotated in 'target' variable)
-    #     target = torch.ones(
-    #         label.shape[0]
-    #     )  # target needs to be of batch_size; train_label has shape (batch_size, nr_of_charge_states)
-    #     # TODO pass device as argument
-    #     target = target.to(device)
-    #     loss = criterion(prediction, label, target)
-
-    elif isinstance(criterion, KLMSELoss):
-        # parameter values were optimized by Adrian, taken from "config_final_model.yaml":
-        norm_pred_cs = pre_loss_norm(prediction, ntype="ntoz")
-        loss = criterion(norm_pred_cs, label)
-
-    elif isinstance(criterion, RootCosineSimilarity):
-        # info by Annette: Für MAE ist RootCosine_05 die bessere Wahl
-        norm_pred_cs = pre_loss_norm(prediction, ntype="softmax")
-        loss = criterion(norm_pred_cs, label)
-
-    # TODO add custom loss functions - if needed
 
     else:
         # all the other loss functions
