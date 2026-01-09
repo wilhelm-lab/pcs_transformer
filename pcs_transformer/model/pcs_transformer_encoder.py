@@ -265,11 +265,11 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             self.ptm_input_encoder = nn.Sequential(
                 Concatenate(dim=-1),
                 nn.Linear(in_features=6 * 2, out_features=1024), # self.regressor_layer_size // 2
-                nn.Dropout(0.3), # self.dropout_rate
+                nn.Dropout(self.transformer_dropout),
                 nn.Linear(in_features=1024, out_features=self.embedding_output_dim * 4),
-                nn.Dropout(0.3),
+                nn.Dropout(self.transformer_dropout),
                 nn.Linear(in_features=self.embedding_output_dim * 4, out_features=self.embedding_output_dim),
-                nn.Dropout(0.3)
+                nn.Dropout(self.transformer_dropout)
             )
 
             self.ptm_aa_fusion = Concatenate(dim=-1)
