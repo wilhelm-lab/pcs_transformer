@@ -2,6 +2,8 @@
 
 Author: Ayla Schröder
 """
+from functools import partial
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -20,10 +22,21 @@ class EuclideanDistanceLoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction):
+    def __init__(self, reduction, normalization, entmax_factor):
         super().__init__()
+
+        # normalization to have both tensors in probability space
+        if normalization == "softmax":
+            self.norm_fn = partial(F.softmax, dim=-1)
+        elif normalization == "entmax":
+            self.norm_fn = partial(F.entmax, dim=-1, alpha=entmax_factor)
+        elif normalization is None:
+            self.norm_fn = None
+        else:
+            raise ValueError(f"Unknown normalization: {normalization}")
+
+        # no reduction -> per sequence output, still need class attribute
         self.reduction = reduction
-        # no reduction -> per sequence output
         self.euclid_loss = nn.PairwiseDistance(p=2)
 
     def forward(self, y_pred, y_true):
@@ -37,8 +50,8 @@ class EuclideanDistanceLoss(nn.Module):
         Returns:
             torch.Tensor: euclidean distance loss.
         """
-        # softmax have both tensors to probab. space
-        y_pred_softmax = F.softmax(y_pred, dim=1)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
         loss = self.euclid_loss(y_pred_softmax, y_true)
 
         if self.reduction == "none":
@@ -251,11 +264,11 @@ class KLMSELoss(nn.Module):
     A composite loss combining KL divergence and Mean Squared Error (MSE).
 
     The final loss is computed as:
-        loss = scale_factor * (alpha * KL + (1 - alpha) * MSE)
+        loss = scale_factor * (combi_factor * KL + (1 - combi_factor) * MSE)
 
     Args:
         reduction (str): loss reduction.
-        kl_alpha (float, optional): Weight for KL divergence loss.
+        combi_factor (float, optional): Weight for KL divergence loss.
             Must be in [0, 1]. Defaults to 0.5.
         scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
 
@@ -263,10 +276,10 @@ class KLMSELoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, kl_alpha=0.2, scale_factor=1):
+    def __init__(self, reduction, combi_factor=0.2, scale_factor=1):
         super().__init__()
         self.reduction = reduction
-        self.alpha = kl_alpha
+        self.combi_factor = combi_factor
         self.scale_factor = scale_factor
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
@@ -295,8 +308,8 @@ class KLMSELoss(nn.Module):
 
         # combine the 2 losses, need to normalize (due to different value ranges)
         combi_loss = (
-            self.alpha * loss_kl / loss_kl.detach().mean()
-            + (1 - self.alpha) * loss_m / loss_m.detach().mean()
+            self.combi_factor * loss_kl / loss_kl.detach().mean()
+            + (1 - self.combi_factor) * loss_m / loss_m.detach().mean()
         )
 
         return combi_loss
@@ -393,11 +406,11 @@ class KLRootCosineLoss(nn.Module):
     A composite loss combining KL divergence and Root Cosine Similarity.
 
     The final loss is computed as:
-        loss = alpha * KL + (1 - alpha) * RootCosine
+        loss = combi_factor * KL + (1 - combi_factor) * RootCosine
 
     Args:
         reduction (str): loss reduction.
-        kl_alpha (float, optional): Weight for KL divergence loss.
+        combi_factor (float, optional): Weight for KL divergence loss.
             Must be in [0, 1]. Defaults to 0.5.
         exponent (float, optional): Exponent for Root Cosine Similarity.
             Defaults to 0.5.
@@ -406,10 +419,10 @@ class KLRootCosineLoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, kl_alpha=0.2, exponent=0.5):
+    def __init__(self, reduction, combi_factor=0.2, exponent=0.5):
         super().__init__()
         self.reduction = reduction
-        self.alpha = kl_alpha
+        self.combi_factor = combi_factor
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
         self.root_cosine_loss = RootCosineSimilarity(
@@ -435,14 +448,14 @@ class KLRootCosineLoss(nn.Module):
         # print("rcos:", loss_rcos.shape, loss_rcos.dim())
         # print(loss_rcos)
 
-        combi_loss = self.alpha * loss_kl + (1 - self.alpha) * loss_rcos
+        combi_loss = self.combi_factor * loss_kl + (1 - self.combi_factor) * loss_rcos
 
         return combi_loss
 
 
 class WassersteinLoss(nn.Module):
     """
-    Earth Mover's Distance (1-Wasserstein) loss for discrete 1D distributions.
+    Earth Mover's Distance (EMD) (1-Wasserstein) loss for discrete 1D distributions.
     Captures order
 
     Args:
@@ -578,3 +591,24 @@ class CRPSLoss(nn.Module):
             return loss.sum()
         else:
             return loss
+
+
+class WassersteinRootCosineLoss(nn.Module):
+    """
+    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Similarity (Hellinger).
+
+    The final loss is computed as:
+    """
+
+    def __init__(
+        self,
+        reduction,
+        combi_factor=0.5,
+        normalization="entmax",
+        entmax_factor=1.4,
+        exponent=0.5,
+    ):
+        super().__init__
+        self.reduction = reduction
+        self.combi_factor = combi_factor
+        self.entmax_factor = entmax_factor
