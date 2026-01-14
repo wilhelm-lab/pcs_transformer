@@ -87,10 +87,22 @@ class AdjustedMSELoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, scale_factor=1, masking=False):
+    def __init__(self, reduction, normalization, scale_factor=1, masking=False):
         super().__init__()
         self.scale_factor = scale_factor
         self.masking = masking
+
+        # normalization to have both tensors in probability space
+        if normalization == "softmax":
+            self.norm_fn = partial(F.softmax, dim=-1)
+        elif normalization == "entmax":
+            # TODO also try entmax_bisect with variable entmax_alpha
+            self.norm_fn = partial(entmax15, dim=-1)
+        elif normalization is None:
+            self.norm_fn = None
+        else:
+            raise ValueError(f"Unknown normalization: {normalization}")
+
         self.reduction = reduction
         self.mse_loss = nn.MSELoss(reduction=self.reduction)
 
@@ -105,10 +117,11 @@ class AdjustedMSELoss(nn.Module):
         Returns:
             torch.Tensor: Scaled MSE loss.
         """
-        # softmax have both tensors to probab. space
-        y_pred_softmax = F.softmax(y_pred, dim=1)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
+
         # scale first, then compute MSE
-        y_pred = y_pred_softmax * self.scale_factor
+        y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
         loss = self.mse_loss(y_pred, y_true)
@@ -151,10 +164,22 @@ class AdjustedMAELoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, scale_factor=1, masking=False):
+    def __init__(self, reduction, normalization, scale_factor=1, masking=False):
         super().__init__()
         self.scale_factor = scale_factor
         self.masking = masking
+
+        # normalization to have both tensors in probability space
+        if normalization == "softmax":
+            self.norm_fn = partial(F.softmax, dim=-1)
+        elif normalization == "entmax":
+            # TODO also try entmax_bisect with variable entmax_alpha
+            self.norm_fn = partial(entmax15, dim=-1)
+        elif normalization is None:
+            self.norm_fn = None
+        else:
+            raise ValueError(f"Unknown normalization: {normalization}")
+
         self.reduction = reduction
         self.mae_loss = nn.L1Loss(reduction=self.reduction)
 
@@ -169,10 +194,11 @@ class AdjustedMAELoss(nn.Module):
         Returns:
             torch.Tensor: Scaled MAE loss.
         """
-        # softmax have both tensors to probab. space
-        y_pred_softmax = F.softmax(y_pred, dim=1)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
+
         # scale first, then compute MAE
-        y_pred = y_pred_softmax * self.scale_factor
+        y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
         loss = self.mae_loss(y_pred, y_true)
@@ -378,10 +404,23 @@ class RootCosineSimilarity(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, exponent=0.5):
+    def __init__(self, reduction, normalization, exponent=0.5, eps=1e-8):
         super().__init__()
         self.reduction = reduction
         self.exponent = exponent
+        self.eps = eps
+
+        # normalization to have both tensors in probability space
+        if normalization == "softmax":
+            self.norm_fn = partial(F.softmax, dim=-1)
+        elif normalization == "entmax":
+            # TODO also try entmax_bisect with variable entmax_alpha
+            self.norm_fn = partial(entmax15, dim=-1)
+        elif normalization is None:
+            self.norm_fn = None
+        else:
+            raise ValueError(f"Unknown normalization: {normalization}")
+
         self.loss = CosineLoss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
@@ -395,10 +434,11 @@ class RootCosineSimilarity(nn.Module):
         Returns:
             torch.Tensor: Scalar or tensor cosine similarity loss.
         """
-        # need to apply softmax to predictions before calc. square root to generate a probability distribution
-        y_pred_softmax = F.softmax(y_pred, dim=1)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
+            y_pred = torch.clamp(y_pred, min=self.eps)
 
-        y_pred = y_pred_softmax**self.exponent
+        y_pred = y_pred**self.exponent
         y_true = y_true**self.exponent
         return self.loss(y_pred, y_true)
 
