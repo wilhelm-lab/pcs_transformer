@@ -9,6 +9,30 @@ import torch.nn as nn
 import torch.nn.functional as F
 from entmax import entmax15  # , entmax_bisect
 
+# TODO later: every loss needs to be able to deal with parameter "normalization"
+
+
+def assign_normalization_fn(normalization):
+    """Assign normalization function based on the specified method.
+
+    Args:
+        normalization (str or None): Normalization method. Options are 'softmax', 'entmax', or None.
+
+    Returns:
+        function or None: Corresponding normalization function or None if no normalization is specified.
+
+    Raises:
+        ValueError: If an unknown normalization method is provided.
+    """
+    if normalization == "softmax":
+        return partial(F.softmax, dim=-1)
+    elif normalization == "entmax":
+        return partial(entmax15, dim=-1)
+    elif normalization is None:
+        return None
+    else:
+        raise ValueError(f"Unknown normalization: {normalization}")
+
 
 class EuclideanDistanceLoss(nn.Module):
     """
@@ -27,15 +51,7 @@ class EuclideanDistanceLoss(nn.Module):
         super().__init__()
 
         # normalization to have both tensors in probability space
-        if normalization == "softmax":
-            self.norm_fn = partial(F.softmax, dim=-1)
-        elif normalization == "entmax":
-            # TODO also try entmax_bisect with variable entmax_alpha
-            self.norm_fn = partial(entmax15, dim=-1)
-        elif normalization is None:
-            self.norm_fn = None
-        else:
-            raise ValueError(f"Unknown normalization: {normalization}")
+        self.norm_fn = assign_normalization_fn(normalization)
 
         # no reduction -> per sequence output, still need class attribute
         self.reduction = reduction
@@ -93,15 +109,7 @@ class AdjustedMSELoss(nn.Module):
         self.masking = masking
 
         # normalization to have both tensors in probability space
-        if normalization == "softmax":
-            self.norm_fn = partial(F.softmax, dim=-1)
-        elif normalization == "entmax":
-            # TODO also try entmax_bisect with variable entmax_alpha
-            self.norm_fn = partial(entmax15, dim=-1)
-        elif normalization is None:
-            self.norm_fn = None
-        else:
-            raise ValueError(f"Unknown normalization: {normalization}")
+        self.norm_fn = assign_normalization_fn(normalization)
 
         self.reduction = reduction
         self.mse_loss = nn.MSELoss(reduction=self.reduction)
@@ -170,15 +178,7 @@ class AdjustedMAELoss(nn.Module):
         self.masking = masking
 
         # normalization to have both tensors in probability space
-        if normalization == "softmax":
-            self.norm_fn = partial(F.softmax, dim=-1)
-        elif normalization == "entmax":
-            # TODO also try entmax_bisect with variable entmax_alpha
-            self.norm_fn = partial(entmax15, dim=-1)
-        elif normalization is None:
-            self.norm_fn = None
-        else:
-            raise ValueError(f"Unknown normalization: {normalization}")
+        self.norm_fn = assign_normalization_fn(normalization)
 
         self.reduction = reduction
         self.mae_loss = nn.L1Loss(reduction=self.reduction)
@@ -411,15 +411,7 @@ class RootCosineSimilarity(nn.Module):
         self.eps = eps
 
         # normalization to have both tensors in probability space
-        if normalization == "softmax":
-            self.norm_fn = partial(F.softmax, dim=-1)
-        elif normalization == "entmax":
-            # TODO also try entmax_bisect with variable entmax_alpha
-            self.norm_fn = partial(entmax15, dim=-1)
-        elif normalization is None:
-            self.norm_fn = None
-        else:
-            raise ValueError(f"Unknown normalization: {normalization}")
+        self.norm_fn = assign_normalization_fn(normalization)
 
         self.loss = CosineLoss(reduction=self.reduction)
 
@@ -436,7 +428,8 @@ class RootCosineSimilarity(nn.Module):
         """
         if self.norm_fn is not None:
             y_pred = self.norm_fn(y_pred)
-            y_pred = torch.clamp(y_pred, min=self.eps)
+
+        y_pred = torch.clamp(y_pred, min=self.eps)
 
         y_pred = y_pred**self.exponent
         y_true = y_true**self.exponent
@@ -505,8 +498,12 @@ class WassersteinLoss(nn.Module):
         eps (float): numerical stability constant
     """
 
-    def __init__(self, reduction, eps=1e-8):
+    def __init__(self, reduction, normalization, eps=1e-8):
         super().__init__()
+
+        # normalization to have both tensors in probability space
+        self.norm_fn = assign_normalization_fn(normalization)
+
         assert reduction in ("mean", "sum", "none")
         self.reduction = reduction
         self.eps = eps
@@ -522,15 +519,14 @@ class WassersteinLoss(nn.Module):
         """
 
         # Convert logits to probabilities
-        p_pred = F.softmax(y_pred, dim=1)
-        p_pred = torch.clamp(p_pred, min=self.eps)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
 
-        # Ensure target is valid
-        p_true = torch.clamp(y_true, min=self.eps)
+        y_pred = torch.clamp(y_pred, min=self.eps)
 
         # Compute CDFs
-        cdf_pred = torch.cumsum(p_pred, dim=1)
-        cdf_true = torch.cumsum(p_true, dim=1)
+        cdf_pred = torch.cumsum(y_pred, dim=1)
+        cdf_true = torch.cumsum(y_true, dim=1)
 
         # Wasserstein distance
         loss = torch.sum(torch.abs(cdf_pred - cdf_true), dim=1)
@@ -552,9 +548,13 @@ class JSDivergenceLoss(nn.Module):
         eps (float): numerical stability constant
     """
 
-    def __init__(self, reduction, eps=1e-8):
+    def __init__(self, reduction, normalization, eps=1e-8):
         super().__init__()
         assert reduction in ("mean", "sum", "none")
+
+        # normalization to have both tensors in probability space
+        self.norm_fn = assign_normalization_fn(normalization)
+
         self.reduction = reduction
         self.eps = eps
 
@@ -568,11 +568,12 @@ class JSDivergenceLoss(nn.Module):
             JS divergence loss
         """
 
-        # Convert logits to probabilities
-        p = F.softmax(y_pred, dim=1)
-        p = torch.clamp(p, min=self.eps)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
 
-        # Target distribution
+        p = torch.clamp(y_pred, min=self.eps)
+
+        # Target distribution - needed for JS!
         q = torch.clamp(y_true, min=self.eps)
 
         # Mixture distribution
@@ -602,8 +603,12 @@ class CRPSLoss(nn.Module):
         reduction (str): 'mean', 'sum', or 'none'
     """
 
-    def __init__(self, reduction):
+    def __init__(self, reduction, normalization):
         super().__init__()
+
+        # normalization to have both tensors in probability space
+        self.norm_fn = assign_normalization_fn(normalization)
+
         assert reduction in ("mean", "sum", "none")
         self.reduction = reduction
 
@@ -617,11 +622,11 @@ class CRPSLoss(nn.Module):
             CRPS loss
         """
 
-        # Convert logits to probabilities
-        p_pred = F.softmax(y_pred, dim=1)
+        if self.norm_fn is not None:
+            y_pred = self.norm_fn(y_pred)
 
         # Compute CDFs
-        cdf_pred = torch.cumsum(p_pred, dim=1)
+        cdf_pred = torch.cumsum(y_pred, dim=1)
         cdf_true = torch.cumsum(y_true, dim=1)
 
         # CRPS per sample
