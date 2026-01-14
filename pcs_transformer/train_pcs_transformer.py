@@ -274,6 +274,9 @@ if __name__ == "__main__":
     if config["training"]["metric_list"] == "None":
         config["training"]["metric_list"] = None
 
+    if config["loss"]["loss_params"]["normalization"] == "None":
+        config["loss"]["loss_params"]["normalization"] = None
+
     # save updated version of config as a copy
     file = open(Path(config["general"]["output_dir"]) / f"config_updated.yaml", "w")
     yaml.dump(config, file)

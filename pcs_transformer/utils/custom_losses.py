@@ -7,6 +7,7 @@ from functools import partial
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+from entmax import entmax15  # , entmax_bisect
 
 
 class EuclideanDistanceLoss(nn.Module):
@@ -22,14 +23,15 @@ class EuclideanDistanceLoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, normalization, entmax_factor):
+    def __init__(self, reduction, normalization):
         super().__init__()
 
         # normalization to have both tensors in probability space
         if normalization == "softmax":
             self.norm_fn = partial(F.softmax, dim=-1)
         elif normalization == "entmax":
-            self.norm_fn = partial(F.entmax, dim=-1, alpha=entmax_factor)
+            # TODO also try entmax_bisect with variable entmax_alpha
+            self.norm_fn = partial(entmax15, dim=-1)
         elif normalization is None:
             self.norm_fn = None
         else:
@@ -52,7 +54,7 @@ class EuclideanDistanceLoss(nn.Module):
         """
         if self.norm_fn is not None:
             y_pred = self.norm_fn(y_pred)
-        loss = self.euclid_loss(y_pred_softmax, y_true)
+        loss = self.euclid_loss(y_pred, y_true)
 
         if self.reduction == "none":
             # single value per sequence
