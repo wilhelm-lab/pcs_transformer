@@ -12,6 +12,7 @@ from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    CRPS_RootCosineLoss,
     CRPSLoss,
     EuclideanDistanceLoss,
     JSDivergenceLoss,
@@ -19,7 +20,9 @@ from .custom_losses import (
     KLRootCosineLoss,
     RootCosineSimilarity,
     SoftCrossEntropyLoss,
+    Wasserstein_JSDivergenceLoss,
     WassersteinLoss,
+    WassersteinRootCosineLoss,
 )
 
 available_losses = {
@@ -37,6 +40,9 @@ available_losses = {
     "wasserstein_loss": WassersteinLoss,
     "js_div_loss": JSDivergenceLoss,
     "crps_loss": CRPSLoss,
+    "wasserstein_root_cosine_loss": WassersteinRootCosineLoss,
+    "crps_root_cosine_loss": CRPS_RootCosineLoss,
+    "wasserstein_js_div_loss": Wasserstein_JSDivergenceLoss,
     # TODO add more (custom) losses here
 }
 

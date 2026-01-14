@@ -496,6 +496,9 @@ class WassersteinLoss(nn.Module):
     Args:
         reduction (str): 'mean', 'sum', or 'none'
         eps (float): numerical stability constant
+
+    Author:
+        Ayla Schröder
     """
 
     def __init__(self, reduction, normalization, eps=1e-8):
@@ -546,6 +549,9 @@ class JSDivergenceLoss(nn.Module):
     Args:
         reduction (str): 'mean', 'sum', or 'none'
         eps (float): numerical stability constant
+
+    Author:
+        Ayla Schröder
     """
 
     def __init__(self, reduction, normalization, eps=1e-8):
@@ -599,8 +605,8 @@ class CRPSLoss(nn.Module):
     """
     Continuous Ranked Probability Score (CRPS) for discrete ordered distributions.
 
-    Args:
-        reduction (str): 'mean', 'sum', or 'none'
+    Author:
+        Ayla Schröder
     """
 
     def __init__(self, reduction, normalization):
@@ -645,17 +651,135 @@ class WassersteinRootCosineLoss(nn.Module):
     A composite loss combining Wasserstein Loss (EMD) and Root Cosine Similarity (Hellinger).
 
     The final loss is computed as:
+        loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
+    Args:
+        reduction (str): loss reduction.
+        combi_factor (float, optional): Weight for Wasserstein loss.
+            Must be in [0, 1]. Defaults to 0.5.
+        exponent (float, optional): Exponent for Root Cosine Similarity.
+            Defaults to 0.5.
+    Author:
+        Ayla Schröder
     """
 
     def __init__(
         self,
         reduction,
+        normalization,
         combi_factor=0.5,
-        normalization="entmax",
-        entmax_factor=1.4,
         exponent=0.5,
     ):
-        super().__init__
+        super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
-        self.entmax_factor = entmax_factor
+
+        self.wasserstein_loss = WassersteinLoss(
+            reduction=self.reduction, normalization=normalization
+        )
+        self.root_cosine_loss = RootCosineSimilarity(
+            reduction=self.reduction, normalization=normalization, exponent=exponent
+        )
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the weighted Wasserstein + Root Cosine Similarity loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted logits or probabilities.
+            y_true (torch.Tensor): Ground-truth labels or distributions.
+        Returns:
+            torch.Tensor: Scalar composite loss.
+        """
+        loss_wass = self.wasserstein_loss(y_pred, y_true)
+        loss_rcos = self.root_cosine_loss(y_pred, y_true)
+
+        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_rcos
+
+        return combi_loss
+
+
+class CRPS_RootCosineLoss(nn.Module):
+    """
+    A composite loss combining CRPS and Root Cosine Similarity.
+
+    The final loss is computed as:
+        loss = combi_factor * CRPS + (1 - combi_factor) * RootCosine
+    Args:
+        reduction (str): loss reduction.
+        combi_factor (float, optional): Weight for CRPS loss.
+            Must be in [0, 1]. Defaults to 0.5.
+        exponent (float, optional): Exponent for Root Cosine Similarity.
+            Defaults to 0.5.
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, normalization, combi_factor=0.5, exponent=0.5):
+        super().__init__()
+        self.reduction = reduction
+        self.combi_factor = combi_factor
+
+        self.crps_loss = CRPSLoss(reduction=self.reduction, normalization=normalization)
+        self.root_cosine_loss = RootCosineSimilarity(
+            reduction=self.reduction, normalization=normalization, exponent=exponent
+        )
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the weighted CRPS + Root Cosine Similarity loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted logits or probabilities.
+            y_true (torch.Tensor): Ground-truth labels or distributions.
+        Returns:
+            torch.Tensor: Scalar composite loss.
+        """
+        loss_crps = self.crps_loss(y_pred, y_true)
+        loss_rcos = self.root_cosine_loss(y_pred, y_true)
+
+        combi_loss = self.combi_factor * loss_crps + (1 - self.combi_factor) * loss_rcos
+
+        return combi_loss
+
+
+class Wasserstein_JSDivergenceLoss(nn.Module):
+    """
+    A composite loss combining Wasserstein Loss (EMD) and Jensen-Shannon Divergence.
+
+    The final loss is computed as:
+        loss = combi_factor * Wasserstein + (1 - combi_factor) * JSDivergence
+    Args:
+        reduction (str): loss reduction.
+        combi_factor (float, optional): Weight for Wasserstein loss.
+            Must be in [0, 1]. Defaults to 0.5.
+    Author:
+        Ayla Schröder
+    """
+
+    def __init__(self, reduction, normalization, combi_factor=0.5):
+        super().__init__()
+        self.reduction = reduction
+        self.combi_factor = combi_factor
+
+        self.wasserstein_loss = WassersteinLoss(
+            reduction=self.reduction, normalization=normalization
+        )
+        self.js_divergence_loss = JSDivergenceLoss(
+            reduction=self.reduction, normalization=normalization
+        )
+
+    def forward(self, y_pred, y_true):
+        """
+        Computes the weighted Wasserstein + JSDivergence loss.
+
+        Args:
+            y_pred (torch.Tensor): Predicted logits or probabilities.
+            y_true (torch.Tensor): Ground-truth labels or distributions.
+        Returns:
+            torch.Tensor: Scalar composite loss.
+        """
+        loss_wass = self.wasserstein_loss(y_pred, y_true)
+        loss_jsd = self.js_divergence_loss(y_pred, y_true)
+
+        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_jsd
+        return combi_loss
