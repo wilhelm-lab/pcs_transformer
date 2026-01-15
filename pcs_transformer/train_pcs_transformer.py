@@ -274,7 +274,10 @@ if __name__ == "__main__":
     if config["training"]["metric_list"] == "None":
         config["training"]["metric_list"] = None
 
-    if config["loss"]["loss_params"]["normalization"] == "None":
+    if (
+        "normalization" in config["loss"]["loss_params"]
+        and config["loss"]["loss_params"]["normalization"] == "None"
+    ):
         config["loss"]["loss_params"]["normalization"] = None
 
     # save updated version of config as a copy

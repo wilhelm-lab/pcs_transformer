@@ -9,8 +9,6 @@ import torch.nn as nn
 import torch.nn.functional as F
 from entmax import entmax15  # , entmax_bisect
 
-# TODO later: every loss needs to be able to deal with parameter "normalization"
-
 
 def assign_normalization_fn(normalization):
     """Assign normalization function based on the specified method.
