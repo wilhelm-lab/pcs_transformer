@@ -151,4 +151,6 @@ def calc_loss(
         return (weights * loss).sum()
 
     # no weighting
-    return loss.mean() if loss.ndim > 0 else loss
+    return (
+        loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
+    )

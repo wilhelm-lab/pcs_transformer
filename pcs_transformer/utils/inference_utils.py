@@ -7,6 +7,7 @@ from typing import Iterable
 
 import numpy as np
 import torch
+from entmax import entmax15
 
 from .evaluation_utils import apply_eval_metrics_per_seq
 from .loss_utils import calc_loss
@@ -44,7 +45,9 @@ def model_inference(
 
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
-    predictions_vector = []
+    logits_predictions_vector = []
+    softmax_predictions_vector = []
+    entmax_predictions_vector = []
     label_vectors = []
     eval_metrics_per_seq = {
         "loss": [],
@@ -74,11 +77,15 @@ def model_inference(
                 list_of_scalar_meta_tensors=scalar_metadata_tensors,
                 list_of_categorical_meta_tensors=categorical_metadata_tensors,
             )
-            predictions_vector.append(charge_prediction)
+            logits_predictions_vector.append(charge_prediction)
+            softmax_predictions_vector.append(
+                torch.nn.functional.softmax(charge_prediction, dim=-1)
+            )
+            entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
 
             # loss: 1 value per sequence;
-            # always return the WHOLE loss distribution (loss trimming)
-            # no loss weighting during inference
+            # * always return the WHOLE loss distribution (no loss trimming)
+            # * no loss weighting during inference
             eval_metrics_per_seq["loss"].append(
                 calc_loss(
                     charge_prediction,
@@ -101,15 +108,37 @@ def model_inference(
     # save predictions, losses & eval metrics for data set
 
     # join the lists of evaluation tensors to a numpy array --> for each metric, 1 value per sequence
-    joined_eval_metrics_per_seq = {
+    # for k, v in eval_metrics_per_seq.items():
+    #     print(k, len(v), v[0].shape)
+    #     print(v[0])
+
+    joined_eval_metrics_per_seq = {}
+
+    # for each metric, combine tensors, then add normalized versions
+    for met_name, val in eval_metrics_per_seq.items():
         # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-        key: torch.cat(val).cpu().detach().numpy()
-        for key, val in eval_metrics_per_seq.items()
-    }
+        met_array = torch.cat(val).cpu().detach().numpy()
+        # original metric
+        joined_eval_metrics_per_seq[met_name] = met_array
+        # z-scored metric
+        joined_eval_metrics_per_seq[f"zscored_{met_name}"] = (
+            met_array - np.mean(met_array)
+        ) / np.std(met_array)
+        # min-max normalized metric
+        joined_eval_metrics_per_seq[f"minmax_normalized_{met_name}"] = (
+            met_array - np.min(met_array)
+        ) / (np.max(met_array) - np.min(met_array))
+
     # add values that are lists or strings
     # inference predictions
-    joined_eval_metrics_per_seq["predicted_vector"] = (
-        torch.cat(predictions_vector).cpu().numpy().tolist()
+    joined_eval_metrics_per_seq["predicted_vector_logits"] = (
+        torch.cat(logits_predictions_vector).cpu().numpy().tolist()
+    )
+    joined_eval_metrics_per_seq["predicted_vector_softmax"] = (
+        torch.cat(softmax_predictions_vector).cpu().numpy().tolist()
+    )
+    joined_eval_metrics_per_seq["predicted_vector_entmax15"] = (
+        torch.cat(entmax_predictions_vector).cpu().numpy().tolist()
     )
     # true labels
     joined_eval_metrics_per_seq[label_column] = (
@@ -119,10 +148,9 @@ def model_inference(
     for col in dataset_columns_to_keep:
         joined_eval_metrics_per_seq[col] = hugg_dataset["test"][col]
 
-    if "dominant" in label_column:
-        # for classification; +1 is needed, cause cs starts at 1, index is 0-based
-        joined_eval_metrics_per_seq["predicted_dom_cs"] = (
-            np.argmax(torch.cat(predictions_vector).cpu().numpy(), axis=1) + 1
-        )
+    # for classification; +1 is needed, cause cs starts at 1, index is 0-based
+    joined_eval_metrics_per_seq["predicted_dom_cs"] = (
+        np.argmax(torch.cat(logits_predictions_vector).cpu().numpy(), axis=1) + 1
+    )
 
     return joined_eval_metrics_per_seq
