@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-MSE    # 40 combined datasets + PID meta data
+#SBATCH --job-name=cm-Went15WasserstRCS    # 40 combined datasets + PID meta data
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -25,8 +25,8 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-MSE"     # TODO change this if needed!
-PROJECTNAME="start_CSD"   # TODO change this if needed
+MODELNAME="cm-Went15WasserstRCS"     # TODO change this if needed!
+PROJECTNAME="start_CSD"   # "test_project2"   # TODO change this if needed
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -82,7 +82,6 @@ model:
                                                 # metadata_features: ["experiment_type_int_categ", "instrument_int_categ", "MQ_version_int_categ"]  # these are the metadata features that are used in the model, they must be contained in model_feature
     metadata_embedding_dim: 6
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
-    sigmoid_final_activation: False
 shared_of_data_n_model:   # this is passed to methods as is - don't change keys
     max_seq_len: 30
     alphabet: PTMS_ALPHABET
@@ -101,22 +100,24 @@ optimizer:
     betas: [0.9, 0.98]
     eps: 1.0e-09
 loss:
-    loss_method: "mse_loss"  # this is optional, the 3 model flavours have pre-defined losses
+    loss_method: "wasserstein_root_cosine_loss"  # this is optional, the 3 model flavours have pre-defined losses
     loss_params:
         reduction: "none"
         # TODO: choose which loss needs which params!
-        #scale_factor: 1
+        normalization: "entmax"   #"softmax", "entmax", None
+        #scale_factor: 100
         #masking: False
-        #kl_alpha: 0.2
+        combi_factor: 0.5
     loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
+    multimodal_weighting: True
 training:
-    number_of_epochs: 100          # usually ~ 100, at least 20 for PCS
-    metric_list: [
-        "euclid_dist", "euclid_sim", "cosine_sim", "root_cosine_sim",
+    number_of_epochs: 50          # usually ~ 100, at least 20 for PCS
+    metric_list: None  #[
+        #"euclid_dist", "euclid_sim", "cosine_sim", "root_cosine_sim",
         #"cross_entropy", # not meaningful for relative CSD
-        "mae", "mse", "masked_mae", "masked_mse",
-        "pcc", "spectral_angle", "kl_div", #"js_div",
-        ]   # or None
+        #"mae", "mse", "masked_mae", "masked_mse",
+        #"pcc", "spectral_angle", "kl_div", #"js_div",
+        #]   # or None
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
     early_stopper:
         patience: 20
