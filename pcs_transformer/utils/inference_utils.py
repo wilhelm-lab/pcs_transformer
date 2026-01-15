@@ -76,14 +76,16 @@ def model_inference(
             )
             predictions_vector.append(charge_prediction)
 
-            # loss: 1 value per sequence; always return the WHOLE loss distribution (no better 99% quantile filtering o.ä.)
-            # (default for param loss_percentile_excl_from_mean is None)
+            # loss: 1 value per sequence;
+            # always return the WHOLE loss distribution (loss trimming)
+            # no loss weighting during inference
             eval_metrics_per_seq["loss"].append(
                 calc_loss(
                     charge_prediction,
                     label,
                     criterion,
                     loss_percentile_excl_from_mean=None,
+                    multimodal_weighting=False,
                 )
             )
 

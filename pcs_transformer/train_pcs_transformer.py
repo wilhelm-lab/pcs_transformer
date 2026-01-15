@@ -112,6 +112,7 @@ def train_val_pipeline(hyperparameters):
                 loss_percentile_excl_from_mean=config.loss[
                     "loss_percentile_excl_from_mean"
                 ],
+                multimodal_weighting=config.loss["multimodal_weighting"],
                 scheduler=scheduler,
                 training_kwargs=config.training,
                 device=device,
@@ -126,6 +127,7 @@ def train_val_pipeline(hyperparameters):
                 loss_percentile_excl_from_mean=config.loss[
                     "loss_percentile_excl_from_mean"
                 ],
+                multimodal_weighting=config.loss["multimodal_weighting"],
                 training_kwargs=config.training,
                 device=device,
             )

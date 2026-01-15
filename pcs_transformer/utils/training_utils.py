@@ -351,6 +351,7 @@ def train_one_epoch(
     optimizer,
     criterion,
     loss_percentile_excl_from_mean,
+    multimodal_weighting,
     scheduler,
     training_kwargs,
     device,
@@ -399,7 +400,11 @@ def train_one_epoch(
         )
 
         train_loss = calc_loss(
-            prediction, train_label, criterion, loss_percentile_excl_from_mean
+            prediction,
+            train_label,
+            criterion,
+            loss_percentile_excl_from_mean,
+            multimodal_weighting,
         )
         train_loss.backward(torch.ones_like(train_loss))
         optimizer.step()
@@ -426,6 +431,7 @@ def validate_one_epoch(
     data_column_kwargs,
     criterion,
     loss_percentile_excl_from_mean,
+    multimodal_weighting,
     training_kwargs,
     device,
 ):
@@ -472,7 +478,11 @@ def validate_one_epoch(
             )
 
             val_loss_sum += calc_loss(
-                val_prediction, val_label, criterion, loss_percentile_excl_from_mean
+                val_prediction,
+                val_label,
+                criterion,
+                loss_percentile_excl_from_mean,
+                multimodal_weighting,
             ).item()
 
             if training_kwargs["metric_list"] is not None:
