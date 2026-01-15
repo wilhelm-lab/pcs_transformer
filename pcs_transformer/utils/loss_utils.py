@@ -91,50 +91,64 @@ def calc_loss(
     prediction: torch.Tensor,
     label: torch.Tensor,
     criterion: torch.nn.Module,
-    loss_percentile_excl_from_mean: float = None,
+    loss_percentile_excl_from_mean: float | None = None,
+    multimodal_weighting: bool = False,
+    max_weight: float = 4.0,
 ) -> torch.Tensor:
-    """calculate loss
-
-    The loss is calculated using the selected loss function. The loss function is applied to the prediction and label.
+    """
+    Calculate loss with optional percentile trimming and optional multimodality weighting.
 
     Args:
-        prediction (torch.Tensor): model prediction of shape (batch_size, nr_of_charge_states)
-        label (torch.Tensor): true label
+        prediction (torch.Tensor): shape (batch_size, nr_of_charge_states)
+        label (torch.Tensor): PMF labels, same shape as prediction
         criterion (torch.nn.Module): loss function
-        loss_percentile_excl_from_mean (float): percentile of the worst predictions, which are to be ignored in the loss calculation.
-            This requires the criterion being instantiated with reduction = "none". Defaults to None.
+        loss_percentile_excl_from_mean (float, optional): percentile of worst losses to exclude
+        multimodal_weighting (bool): whether to up-weight multimodal samples
+        max_weight (float): cap for multimodal weights
 
     Returns:
-        loss (torch.Tensor): calculated loss
+        torch.Tensor: scalar loss
 
     Author: Ayla Schröder
     """
-    # some special cases for certain loss functions
+
+    # --- compute per-sample loss ---
     if isinstance(criterion, nn.CrossEntropyLoss):
-        # this is the dominant charge state case
-        # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
-
     else:
-        # all the other loss functions
         loss = criterion(prediction, label)
 
-    # TODO remove again
-    # print(loss.shape, loss.dim())
-    # print(loss)
+    needs_per_sample = (
+        loss_percentile_excl_from_mean is not None or multimodal_weighting
+    )
 
-    # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
+    if needs_per_sample and criterion.reduction != "none":
+        raise ValueError(
+            "Trimming and/or weighting require criterion.reduction == 'none'."
+        )
+
+    # optional trimming (based on RAW loss)
     if loss_percentile_excl_from_mean is not None:
-        if criterion.reduction != "none":
-            raise ValueError(
-                "loss_percentile_excl_from_mean != None requires the loss criterion to be instantiated with reduction='none'."
-            )
         upper = torch.quantile(loss, 1 - loss_percentile_excl_from_mean)
+        mask = loss <= upper
+        loss = loss[mask]
+        label = label[mask]
 
-        # remove stuff bigger/worse than loss_percentile_excl_from_mean percentile & calc mean on filtered losses
-        filtered_losses = loss[loss <= upper]
-        return filtered_losses.mean()
+    # optional multimodality weighting
+    if multimodal_weighting:
+        # number of active modes (robust to soft PMFs)
+        n_modes = (label > 0).sum(dim=1)
 
-    else:
-        return loss
+        # sublinear + capped weighting
+        weights = torch.sqrt(n_modes.float())
+        weights = torch.clamp(weights, max=max_weight)
+
+        # normalize weights AFTER trimming
+        weights = weights / weights.sum()
+
+        # equivalent to mean per batch
+        return (weights * loss).sum()
+
+    # no weighting
+    return loss.mean() if loss.ndim > 0 else loss
