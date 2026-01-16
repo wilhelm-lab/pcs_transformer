@@ -310,7 +310,10 @@ class KLMSELoss(nn.Module):
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
         self.mse_loss = AdjustedMSELoss(
-            reduction=self.reduction, scale_factor=self.scale_factor, masking=False
+            reduction=self.reduction,
+            normalization="softmax",
+            scale_factor=self.scale_factor,
+            masking=False,
         )
 
     def forward(self, y_pred, y_true):
@@ -459,7 +462,7 @@ class KLRootCosineLoss(nn.Module):
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
         self.root_cosine_loss = RootCosineSimilarity(
-            reduction=self.reduction, exponent=exponent
+            reduction=self.reduction, normalization="softmax", exponent=exponent
         )
 
     def forward(self, y_pred, y_true):
