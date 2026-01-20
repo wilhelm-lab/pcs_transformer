@@ -114,20 +114,10 @@ def model_inference(
 
     joined_eval_metrics_per_seq = {}
 
-    # for each metric, combine tensors, then add normalized versions
+    # for each metric, combine tensors
     for met_name, val in eval_metrics_per_seq.items():
         # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
-        met_array = torch.cat(val).cpu().detach().numpy()
-        # original metric
-        joined_eval_metrics_per_seq[met_name] = met_array
-        # z-scored metric
-        joined_eval_metrics_per_seq[f"zscored_{met_name}"] = (
-            met_array - np.mean(met_array)
-        ) / np.std(met_array)
-        # min-max normalized metric
-        joined_eval_metrics_per_seq[f"minmax_normalized_{met_name}"] = (
-            met_array - np.min(met_array)
-        ) / (np.max(met_array) - np.min(met_array))
+        joined_eval_metrics_per_seq[met_name] = torch.cat(val).cpu().detach().numpy()
 
     # add values that are lists or strings
     # inference predictions
@@ -148,7 +138,7 @@ def model_inference(
     for col in dataset_columns_to_keep:
         joined_eval_metrics_per_seq[col] = hugg_dataset["test"][col]
 
-    # for classification; +1 is needed, cause cs starts at 1, index is 0-based
+    # also annotate dominant CS; +1 is needed, cause cs starts at 1, index is 0-based
     joined_eval_metrics_per_seq["predicted_dom_cs"] = (
         np.argmax(torch.cat(logits_predictions_vector).cpu().numpy(), axis=1) + 1
     )
