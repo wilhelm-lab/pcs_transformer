@@ -18,7 +18,7 @@ from .custom_losses import (
     JSDivergenceLoss,
     KLMSELoss,
     KLRootCosineLoss,
-    RootCosineSimilarity,
+    RootCosineDistance,
     SoftCrossEntropyLoss,
     Wasserstein_JSDivergenceLoss,
     WassersteinLoss,
@@ -33,8 +33,8 @@ available_losses = {
     "euclidean_distance_loss": EuclideanDistanceLoss,
     "kl_div_loss": AdjustedKLDivLoss,
     "kl_mse_loss": KLMSELoss,
-    "root_cosine_similarity_loss": RootCosineSimilarity,
-    "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
+    "root_cosine_loss": RootCosineDistance,
+    "cosine_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
     "soft_cross_entropy_loss": SoftCrossEntropyLoss,
     "kl_root_cos_loss": KLRootCosineLoss,
     "wasserstein_loss": WassersteinLoss,

@@ -33,7 +33,7 @@ from .custom_losses import (
     CRPSLoss,
     EuclideanDistanceLoss,
     JSDivergenceLoss,
-    RootCosineSimilarity,
+    RootCosineDistance,
     SoftCrossEntropyLoss,
     WassersteinLoss,
 )
@@ -202,12 +202,12 @@ def apply_eval_metrics_per_seq(
     if "kl_div" in eval_metrics_per_seq.keys():
         kl = AdjustedKLDivLoss(reduction="none").to(device)
         eval_metrics_per_seq["kl_div"].append(kl(predicted_label, actual_label))
-    if "cosine_sim" in eval_metrics_per_seq.keys():
+    if "cosine_dist" in eval_metrics_per_seq.keys():
         cos = CosineLoss(reduction="none").to(device)
-        eval_metrics_per_seq["cosine_sim"].append(cos(predicted_label, actual_label))
-    if "root_cosine_sim" in eval_metrics_per_seq.keys():
-        rcs = RootCosineSimilarity(reduction="none", normalization="entmax").to(device)
-        eval_metrics_per_seq["root_cosine_sim"].append(
+        eval_metrics_per_seq["cosine_dist"].append(cos(predicted_label, actual_label))
+    if "root_cosine_dist" in eval_metrics_per_seq.keys():
+        rcs = RootCosineDistance(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["root_cosine_dist"].append(
             rcs(predicted_label, actual_label)
         )
     if "wasserstein" in eval_metrics_per_seq.keys():

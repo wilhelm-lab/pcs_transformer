@@ -346,7 +346,7 @@ class KLMSELoss(nn.Module):
 
 class CosineLoss(nn.Module):
     """
-    Cosine similarity-based loss function.
+    Cosine similarity-based loss function. Converted to distance loss.
 
     Computes `1 - cosine_similarity`, which penalizes dissimilar vectors and
     encourages predictions and targets to align.
@@ -370,7 +370,7 @@ class CosineLoss(nn.Module):
 
     def forward(self, pred, target):
         """
-        Computes cosine similarity loss.
+        Computes cosine similarity and converts to distance loss.
 
         Args:
             pred (torch.Tensor): Predicted vectors.
@@ -379,8 +379,10 @@ class CosineLoss(nn.Module):
         Returns:
             torch.Tensor: Scalar or tensor loss depending on `reduction`.
         """
-        cos_sim = self.cos(pred, target)  # [-1, 1], higher = more similar
-        loss = 1.0 - cos_sim  # lower when vectors are similar
+        cos_sim = self.cos(
+            pred, target
+        )  # [-1, 1], close to 1 = similar dir., 0 = orthogonal, close to -1 = inverse dir.
+        loss = 1.0 - cos_sim  # value range: [0, 2]lower when vectors are similar
         if self.reduction == "mean":
             return loss.mean()
         elif self.reduction == "sum":
@@ -390,12 +392,12 @@ class CosineLoss(nn.Module):
             return loss
 
 
-class RootCosineSimilarity(nn.Module):
+class RootCosineDistance(nn.Module):
     """
-    Cosine similarity loss applied on root-transformed vectors. Aka Hellinger/Bhattacharyya similarity loss.
+    Cosine distance loss applied on root-transformed vectors. Aka Hellinger/Bhattacharyya distance loss.
 
     Raises predictions and targets to the given exponent before computing cosine
-    similarity loss. Useful when working with skewed distributions.
+    distance loss. Useful when working with skewed distributions.
 
     Args:
         exponent (float, optional): Power to which predictions and targets are
@@ -418,14 +420,14 @@ class RootCosineSimilarity(nn.Module):
 
     def forward(self, y_pred, y_true):
         """
-        Computes root-transformed cosine similarity loss.
+        Computes root-transformed cosine distance loss.
 
         Args:
             y_pred (torch.Tensor): Predicted values.
             y_true (torch.Tensor): Ground-truth values.
 
         Returns:
-            torch.Tensor: Scalar or tensor cosine similarity loss.
+            torch.Tensor: Scalar or tensor cosine distance loss.
         """
         if self.norm_fn is not None:
             y_pred = self.norm_fn(y_pred)
@@ -439,7 +441,7 @@ class RootCosineSimilarity(nn.Module):
 
 class KLRootCosineLoss(nn.Module):
     """
-    A composite loss combining KL divergence and Root Cosine Similarity.
+    A composite loss combining KL divergence and Root Cosine Distance.
 
     The final loss is computed as:
         loss = combi_factor * KL + (1 - combi_factor) * RootCosine
@@ -448,7 +450,7 @@ class KLRootCosineLoss(nn.Module):
         reduction (str): loss reduction.
         combi_factor (float, optional): Weight for KL divergence loss.
             Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Similarity.
+        exponent (float, optional): Exponent for Root Cosine Distance.
             Defaults to 0.5.
 
     Authors:
@@ -461,13 +463,13 @@ class KLRootCosineLoss(nn.Module):
         self.combi_factor = combi_factor
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
-        self.root_cosine_loss = RootCosineSimilarity(
+        self.root_cosine_loss = RootCosineDistance(
             reduction=self.reduction, normalization="softmax", exponent=exponent
         )
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted KL + Root Cosine Similarity loss.
+        Computes the weighted KL + Root Cosine Distance loss.
 
         Args:
             y_pred (torch.Tensor): Predicted logits or probabilities.
@@ -649,7 +651,7 @@ class CRPSLoss(nn.Module):
 
 class WassersteinRootCosineLoss(nn.Module):
     """
-    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Similarity (Hellinger).
+    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Distance (Hellinger).
 
     The final loss is computed as:
         loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
@@ -657,7 +659,7 @@ class WassersteinRootCosineLoss(nn.Module):
         reduction (str): loss reduction.
         combi_factor (float, optional): Weight for Wasserstein loss.
             Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Similarity.
+        exponent (float, optional): Exponent for Root Cosine Distance.
             Defaults to 0.5.
     Author:
         Ayla Schröder
@@ -677,13 +679,13 @@ class WassersteinRootCosineLoss(nn.Module):
         self.wasserstein_loss = WassersteinLoss(
             reduction=self.reduction, normalization=normalization
         )
-        self.root_cosine_loss = RootCosineSimilarity(
+        self.root_cosine_loss = RootCosineDistance(
             reduction=self.reduction, normalization=normalization, exponent=exponent
         )
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted Wasserstein + Root Cosine Similarity loss.
+        Computes the weighted Wasserstein + Root Cosine Distance loss.
 
         Args:
             y_pred (torch.Tensor): Predicted logits or probabilities.
@@ -701,7 +703,7 @@ class WassersteinRootCosineLoss(nn.Module):
 
 class CRPS_RootCosineLoss(nn.Module):
     """
-    A composite loss combining CRPS and Root Cosine Similarity.
+    A composite loss combining CRPS and Root Cosine Distance.
 
     The final loss is computed as:
         loss = combi_factor * CRPS + (1 - combi_factor) * RootCosine
@@ -709,7 +711,7 @@ class CRPS_RootCosineLoss(nn.Module):
         reduction (str): loss reduction.
         combi_factor (float, optional): Weight for CRPS loss.
             Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Similarity.
+        exponent (float, optional): Exponent for Root Cosine Distance.
             Defaults to 0.5.
     Author:
         Ayla Schröder
@@ -721,13 +723,13 @@ class CRPS_RootCosineLoss(nn.Module):
         self.combi_factor = combi_factor
 
         self.crps_loss = CRPSLoss(reduction=self.reduction, normalization=normalization)
-        self.root_cosine_loss = RootCosineSimilarity(
+        self.root_cosine_loss = RootCosineDistance(
             reduction=self.reduction, normalization=normalization, exponent=exponent
         )
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted CRPS + Root Cosine Similarity loss.
+        Computes the weighted CRPS + Root Cosine Distance loss.
 
         Args:
             y_pred (torch.Tensor): Predicted logits or probabilities.
