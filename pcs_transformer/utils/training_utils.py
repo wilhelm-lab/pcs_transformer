@@ -4,18 +4,128 @@ Author: Ayla Schröder
 """
 
 import random
+import os
+import pickle
+import re
 from pathlib import Path
 from typing import Iterable, Tuple, Union
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.optim as optim
 from dlomix.data.charge_state import ChargeStateDataset
+from dlomix.data import load_processed_dataset
+from dlomix.constants import PTMS_ALPHABET
 from torchinfo import summary
 from torchview import draw_graph
 
 from .evaluation_utils import apply_eval_metrics_batchwise, global_multiclass_classification_eval_metrices
 from .loss_utils import calc_loss
+
+
+def add_modifications_to_alphabet(alphabet):
+    """
+    Addition of modifications and modification-substitution combinations to the alphabet.
+    
+    :param dict alphabet: The alphabet containing the encoding for each possible token into a number.
+
+    :return: A dictionary containing the input alphabet with additional assignments. 
+    """
+    alphabet["C[UNIMOD:6]"] = 57
+    alphabet["[UNIMOD:27]-"] = 58
+    alphabet["[UNIMOD:28]-"] = 59
+    alphabet["[UNIMOD:36]-"] = 60
+    # additional assignements are already present in the following file
+    with open('/cmnfs/home/students/a.seitz/data/saved_gained_atoms.pkl', 'rb') as file:
+        gained_atoms = pickle.load(file)
+    subs = pd.read_csv('/cmnfs/home/students/a.seitz/data/aa_substitutions_list.csv')
+    # parse saved_gained_atoms file
+    for unimod in gained_atoms.keys():
+        if unimod in alphabet.keys():
+            continue
+        # find the number with which the modification or modification-substitution should be encoded
+        if len(re.findall('UNIMOD:', unimod)) == 1:
+            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', unimod)[:-1])
+            if unimod_id not in list(subs['record_id']):
+                continue
+            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
+            encoded_number = alphabet[orig_aa]
+        else:
+            wo_mod = re.sub(r'\[UNIMOD:\d{1,4}\]$', '', unimod)
+            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', wo_mod)[:-1])
+            if unimod_id not in list(subs['record_id']):
+                continue
+            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
+            mod = re.findall(r'\[UNIMOD:\d{1,4}\]$', unimod)[0]
+            encoded_number = alphabet[f'{orig_aa}{mod}']
+        alphabet[unimod] = encoded_number
+    return alphabet
+
+
+def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
+    """Check if the data that are needed have already been processed and saved previously. If so, the saved data is read again,
+    else, the data is processed.
+
+    Args:
+        config (dict): the config read from the config file that is created upon calling the run script for the model training
+        alphabet (dict): the alphabet that is used to encode the precursor sequences
+
+    Returns:
+        ChargeStateDataset: the dataset using the dlomix dataset implementation
+
+    Raises:
+        ValueError: if neither a data_source nor a test_data_source is configured
+
+    Author: Annette Seitz
+    """
+    DATASET_DIR = Path("/cmnfs/proj/CSD_pred/processed_datasets/preprocessed_datasets")
+
+    # generate name for directory in which data would be stored:
+    # first part: splits that are used/generated: train-val, train-val0.2, test, ...
+    # second part: file name of data or test_data
+    # third part: batch size
+    # additional: _preprocessed
+    # example: train-val_repo_pt_incl_ptm_incl_nontryptic_much_augm_26624_preprocessed
+    if "data_source" in config['data'].keys():
+        splits = "train"
+        if "val_data_source" in config['data'].keys():
+            splits = f"{splits}-val"
+        else:
+            splits = f"{splits}-val{config['data']['val_ratio']}"
+        if "test_data_source" in config['data'].keys():
+                splits = f"{splits}-test"
+        dataset_name_split = re.split("/", config['data']['data_source'])
+        dataset_name = re.sub("train", "", dataset_name_split[-1])
+        dataset_name = re.sub(".parquet", "", dataset_name)
+        dataset_name = dataset_name[1:] if dataset_name.startswith('_') else dataset_name
+        name = f"{splits}_{dataset_name}_{config['data']['batch_size']}_preprocessed"
+    elif "test_data_source" in config['data'].keys():
+        dataset_name = re.sub("test", "", config['data']['test_data_source'])
+        name = f"test_{dataset_name}_{config['data']['batch_size']}_preprocessed"
+    else:
+        raise ValueError("No path to input data set in config file.")
+
+    # check if dataset already processed
+    # if already processed, load preprocessed data
+    if name in os.listdir(DATASET_DIR):
+        print('Dataset has already been processed. Loading from disk.')
+        dataset = load_processed_dataset(DATASET_DIR / name)
+    # if not processed, load data and store processed data
+    else:
+        print('Dataset needs to be processed first. This can take some time.')
+        alphabet = add_modifications_to_alphabet(alphabet)
+        dataset = ChargeStateDataset(
+            **config['data'],
+            **config['shared_of_data_n_training'],
+            max_seq_len=config["shared_of_data_n_model"]["max_seq_len"],
+            alphabet=alphabet,
+        )
+        if config['load_data']["save"]:
+            dataset.save_to_disk(DATASET_DIR / name)
+            print(f'Dataset was saved to disk ({DATASET_DIR}/{name}).')
+
+    return dataset
 
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
@@ -286,11 +396,8 @@ def get_data(config, device):
     Author:
         Ayla Schröder
     """
-    data = ChargeStateDataset(
-        **config.data,
-        **config.shared_of_data_n_training,
-        **config.shared_of_data_n_model,
-    )
+    PTMS_ALPHABET = add_modifications_to_alphabet(PTMS_ALPHABET)
+    data = load_data(config, PTMS_ALPHABET)
 
     # create example data
     # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
@@ -517,8 +624,6 @@ def validate_one_epoch(
                     device=device,
                 )'''
             
-    print(eval_metrics_per_batch)
-
     return val_loss_sum, eval_metrics_per_batch
 
 
