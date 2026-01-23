@@ -94,6 +94,8 @@ def calc_loss(
     loss_percentile_excl_from_mean: float | None = None,
     multimodal_weighting: bool = False,
     max_weight: float = 4.0,
+    return_trimmed: bool = False,
+    sample_sequences: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """
     Calculate loss with optional percentile trimming and optional multimodality weighting.
@@ -105,9 +107,14 @@ def calc_loss(
         loss_percentile_excl_from_mean (float, optional): percentile of worst losses to exclude
         multimodal_weighting (bool): whether to up-weight multimodal samples
         max_weight (float): cap for multimodal weights
+        return_trimmed (bool): whether to return trimmed samples
+        sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length)
 
     Returns:
-        torch.Tensor: scalar loss
+        torch.Tensor:
+            scalar loss
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author: Ayla Schröder
     """
@@ -129,9 +136,24 @@ def calc_loss(
         )
 
     # optional trimming (based on RAW loss)
+    trimmed = None
     if loss_percentile_excl_from_mean is not None:
         upper = torch.quantile(loss, 1 - loss_percentile_excl_from_mean)
         mask = loss <= upper
+
+        if return_trimmed:
+            # save the trimmed samples for logging
+            trimmed_mask = ~mask
+            if trimmed_mask.any():
+                trimmed = {
+                    "prediction": prediction[trimmed_mask].detach().cpu(),
+                    "label": label[trimmed_mask].detach().cpu(),
+                    "loss": loss[trimmed_mask].detach().cpu(),
+                    "sequence": sample_sequences[trimmed_mask].detach().cpu()
+                    if sample_sequences is not None
+                    else None,
+                }
+        # apply trimming
         loss = loss[mask]
         label = label[mask]
 
@@ -148,9 +170,10 @@ def calc_loss(
         weights = weights / weights.sum()
 
         # equivalent to mean per batch
-        return (weights * loss).sum()
+        return (weights * loss).sum(), trimmed
 
     # no weighting
-    return (
+    final_loss = (
         loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
     )
+    return final_loss, trimmed

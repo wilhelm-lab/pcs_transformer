@@ -100,10 +100,11 @@ def train_val_pipeline(hyperparameters):
         wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
         eval_metrics_across_epochs = []
+        trimmed_rows = []
 
         for epoch in tqdm(range(config.training["number_of_epochs"])):
             # Train
-            train_loss_sum, train_step_count = train_one_epoch(
+            train_loss_sum, train_step_count, trimmed_train = train_one_epoch(
                 model=pcs_transformer_encoder,
                 train_loader=data.tensor_train_data,
                 data_column_kwargs=config.shared_of_data_n_training,
@@ -117,9 +118,29 @@ def train_val_pipeline(hyperparameters):
                 training_kwargs=config.training,
                 device=device,
                 train_step_count_start=train_step_count,
+                return_trimmed=config.loss["return_trimmed"],
             )
+            if trimmed_train is not None:
+                n = trimmed_train["loss"].shape[0]
+                for i in range(n):
+                    trimmed_rows.append(
+                        {
+                            "split": "train",
+                            "epoch": epoch,
+                            "batch_nr": trimmed_train["batch_nr"],
+                            "prediction": trimmed_train["prediction"][i].tolist(),
+                            "label": trimmed_train["label"][i].tolist(),
+                            "loss": float(trimmed_train["loss"][i].item()),
+                            "sequence": (
+                                trimmed_train["sequence"][i].tolist()
+                                if trimmed_train["sequence"] is not None
+                                else None
+                            ),
+                        }
+                    )
+
             # Validate
-            val_loss_sum, eval_metrics_per_batch = validate_one_epoch(
+            val_loss_sum, eval_metrics_per_batch, trimmed_val = validate_one_epoch(
                 model=pcs_transformer_encoder,
                 val_loader=data.tensor_val_data,
                 data_column_kwargs=config.shared_of_data_n_training,
@@ -130,7 +151,27 @@ def train_val_pipeline(hyperparameters):
                 multimodal_weighting=config.loss["multimodal_weighting"],
                 training_kwargs=config.training,
                 device=device,
+                return_trimmed=config.loss["return_trimmed"],
             )
+            if trimmed_val is not None:
+                n = trimmed_val["loss"].shape[0]
+                for i in range(n):
+                    trimmed_rows.append(
+                        {
+                            "split": "val",
+                            "epoch": epoch,
+                            "batch_nr": trimmed_val["batch_nr"],
+                            "prediction": trimmed_val["prediction"][i].tolist(),
+                            "label": trimmed_val["label"][i].tolist(),
+                            "loss": float(trimmed_val["loss"][i].item()),
+                            "sequence": (
+                                trimmed_val["sequence"][i].tolist()
+                                if trimmed_val["sequence"] is not None
+                                else None
+                            ),
+                        }
+                    )
+
             # Aggregate metrics
             eval_metrics_per_epoch = compute_epoch_metrics(
                 train_loss_sum,
@@ -181,6 +222,14 @@ def train_val_pipeline(hyperparameters):
         # plot_eval_metrics(
         #     eval_metrics_df=eval_metrics_df, outdir=Path(config.general["output_dir"])
         # )
+
+        # save trimmed samples info if any
+        if len(trimmed_rows) > 0:
+            trimmed_df = pd.DataFrame(trimmed_rows)
+            trimmed_df.to_parquet(
+                Path(config.general["output_dir"]) / "trimmed_cases.parquet",
+                index=False,
+            )
 
         # save the models state_dict (contains all the weights and biases of the model) - recommended approach:
         torch.save(
@@ -281,6 +330,13 @@ if __name__ == "__main__":
         and config["loss"]["loss_params"]["normalization"] == "None"
     ):
         config["loss"]["loss_params"]["normalization"] = None
+
+    if config["loss"]["loss_percentile_excl_from_mean"] == "None":
+        config["loss"]["loss_percentile_excl_from_mean"] = None
+    else:
+        config["loss"]["loss_percentile_excl_from_mean"] = float(
+            config["loss"]["loss_percentile_excl_from_mean"]
+        )
 
     # save updated version of config as a copy
     file = open(Path(config["general"]["output_dir"]) / f"config_updated.yaml", "w")

@@ -356,6 +356,7 @@ def train_one_epoch(
     training_kwargs,
     device,
     train_step_count_start=0,
+    return_trimmed=False,
 ):
     """Train the model for one epoch
     Args:
@@ -371,6 +372,8 @@ def train_one_epoch(
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
     Returns:
         _type_: sum of training losses for the epoch, updated training step count
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author:
         Ayla Schröder
@@ -399,13 +402,19 @@ def train_one_epoch(
             list_of_categorical_meta_tensors=cat_meta,
         )
 
-        train_loss = calc_loss(
-            prediction,
-            train_label,
-            criterion,
-            loss_percentile_excl_from_mean,
-            multimodal_weighting,
+        train_loss, trimmed = calc_loss(
+            prediction=prediction,
+            label=train_label,
+            criterion=criterion,
+            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+            multimodal_weighting=multimodal_weighting,
+            return_trimmed=return_trimmed,
+            sample_sequences=train_seq,
         )
+        if trimmed is not None:
+            # add batch nr
+            trimmed["batch_nr"] = b_nr
+
         train_loss.backward(torch.ones_like(train_loss))
         optimizer.step()
 
@@ -422,7 +431,7 @@ def train_one_epoch(
         #     training_kwargs=training_kwargs,
         # )
 
-    return train_loss_sum, train_step_count
+    return train_loss_sum, train_step_count, trimmed
 
 
 def validate_one_epoch(
@@ -434,6 +443,7 @@ def validate_one_epoch(
     multimodal_weighting,
     training_kwargs,
     device,
+    return_trimmed: bool = False,
 ):
     """Validate the model for one epoch
     Args:
@@ -444,8 +454,11 @@ def validate_one_epoch(
         loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
         training_kwargs (_type_): training kwargs from config
         device (_type_): device to be used
+        return_trimmed (bool): whether to return trimmed samples
     Returns:
         _type_: sum of validation losses for the epoch, evaluation metrics per batch
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author:
         Ayla Schröder
@@ -459,7 +472,7 @@ def validate_one_epoch(
             eval_metrics_per_batch[met] = 0.0
 
     with torch.no_grad():
-        for val_batch in val_loader:
+        for b_nr, val_batch in enumerate(val_loader, start=1):
             val_seq = val_batch[data_column_kwargs["sequence_column"]].to(
                 device, dtype=torch.long
             )
@@ -477,13 +490,20 @@ def validate_one_epoch(
                 list_of_categorical_meta_tensors=cat_meta,
             )
 
-            val_loss_sum += calc_loss(
-                val_prediction,
-                val_label,
-                criterion,
-                loss_percentile_excl_from_mean,
-                multimodal_weighting,
-            ).item()
+            val_loss, trimmed = calc_loss(
+                prediction=val_prediction,
+                label=val_label,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+                multimodal_weighting=multimodal_weighting,
+                return_trimmed=return_trimmed,
+                sample_sequences=val_seq,
+            )
+            val_loss_sum += val_loss.item()
+
+            if trimmed is not None:
+                # add batch nr
+                trimmed["batch_nr"] = b_nr
 
             if training_kwargs["metric_list"] is not None:
                 eval_metrics_per_batch = apply_eval_metrics_batchwise(
@@ -493,7 +513,7 @@ def validate_one_epoch(
                     device=device,
                 )
 
-    return val_loss_sum, eval_metrics_per_batch
+    return val_loss_sum, eval_metrics_per_batch, trimmed
 
 
 def compute_epoch_metrics(
