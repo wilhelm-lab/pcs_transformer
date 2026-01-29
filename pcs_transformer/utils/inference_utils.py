@@ -86,15 +86,14 @@ def model_inference(
             # loss: 1 value per sequence;
             # * always return the WHOLE loss distribution (no loss trimming)
             # * no loss weighting during inference
-            eval_metrics_per_seq["loss"].append(
-                calc_loss(
-                    charge_prediction,
-                    label,
-                    criterion,
-                    loss_percentile_excl_from_mean=None,
-                    multimodal_weighting=False,
-                )
+            loss, trimmed = calc_loss(
+                charge_prediction,
+                label,
+                criterion,
+                loss_percentile_excl_from_mean=None,
+                multimodal_weighting=False,
             )
+            eval_metrics_per_seq["loss"].append(loss)
 
             # calculate eval metrics per sequence
             if metric_list is not None:
@@ -114,7 +113,7 @@ def model_inference(
 
     joined_eval_metrics_per_seq = {}
 
-    # for each metric, combine tensors
+    # for loss & for each metric, combine tensors
     for met_name, val in eval_metrics_per_seq.items():
         # convert 1D tensor to numpy, then to df - first need to move to CPU: PyTorch tensors stored on a GPU (i.e., on CUDA) are not directly compatible with NumPy
         joined_eval_metrics_per_seq[met_name] = torch.cat(val).cpu().detach().numpy()
