@@ -1,3 +1,4 @@
+from .config_utils import load_n_parse_config
 from .evaluation_utils import *
 from .inference_utils import model_inference
 from .loss_utils import calc_loss, initialize_loss_criterion
@@ -23,4 +24,5 @@ __all__ = [
     "get_data",
     "validate_one_epoch",
     "train_one_epoch",
+    "load_n_parse_config",
 ]
