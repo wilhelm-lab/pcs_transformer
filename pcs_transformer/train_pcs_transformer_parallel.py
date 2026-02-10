@@ -13,6 +13,7 @@ import random
 import shutil
 from pathlib import Path
 from datetime import timedelta
+import time
 
 import numpy as np
 import pandas as pd
@@ -32,7 +33,7 @@ from tqdm.auto import tqdm
 # Set DLOMIX backend
 os.environ["DLOMIX_BACKEND"] = "pytorch"
 
-from dlomix.constants import PTMS_ALPHABET
+from dlomix.constants import ALPHABET_UNMOD
 from dlomix.data import ChargeStateDataset
 
 from model import PrecursorChargeStateTransformerEncoder
@@ -45,35 +46,8 @@ from utils import (
     metadata_tensor_collector,
     save_checkpoint,
     validate_one_epoch,
+    load_data,
 )
-
-# --- ALPHABET SETUP ---
-def additional_modifications_to_alphabet(PTMS_ALPHABET):
-    PTMS_ALPHABET["C[UNIMOD:6]"] = 57
-    PTMS_ALPHABET["[UNIMOD:27]-"] = 58
-    PTMS_ALPHABET["[UNIMOD:28]-"] = 59
-    PTMS_ALPHABET["[UNIMOD:36]-"] = 60
-    with open('/cmnfs/home/students/a.seitz/data/saved_gained_atoms.pkl', 'rb') as file:
-        gained_atoms = pickle.load(file)
-    subs = pd.read_csv('/cmnfs/home/students/a.seitz/data/aa_substitutions_list.csv')
-    for unimod in gained_atoms.keys():
-        if unimod in PTMS_ALPHABET.keys(): continue
-        if len(re.findall('UNIMOD:', unimod)) == 1:
-            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', unimod)[:-1])
-            if unimod_id not in list(subs['record_id']): continue
-            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
-            encoded_number = PTMS_ALPHABET[orig_aa]
-        else:
-            wo_mod = re.sub(r'\[UNIMOD:\d{1,4}\]$', '', unimod)
-            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', wo_mod)[:-1])
-            if unimod_id not in list(subs['record_id']): continue
-            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
-            mod = re.findall(r'\[UNIMOD:\d{1,4}\]$', unimod)[0]
-            encoded_number = PTMS_ALPHABET[f'{orig_aa}{mod}']
-        PTMS_ALPHABET[unimod] = encoded_number
-    return PTMS_ALPHABET
-
-PTMS_ALPHABET = additional_modifications_to_alphabet(PTMS_ALPHABET)
 
 # --- PADDING COLLATOR ---
 def pad_collate(batch):
@@ -103,6 +77,11 @@ def setup(rank, world_size):
     # High timeout to prevent disconnects during long validation/logging
     dist.init_process_group("nccl", rank=rank, world_size=world_size, timeout=timedelta(minutes=150))
 
+def seed_worker():
+    worker_seed = torch.initial_seed() % 2**1024
+    np.random.seed(worker_seed)
+    random.seed(worker_seed)
+
 def cleanup():
     dist.destroy_process_group()
 
@@ -131,7 +110,7 @@ def train_val_pipeline(rank, world_size, config, train_cache_path, val_cache_pat
         train_sampler = DistributedSampler(train_ds, num_replicas=world_size, rank=rank, shuffle=True)
         train_loader = DataLoader(
             train_ds, batch_size=active_config["data"]["batch_size"], 
-            sampler=train_sampler, num_workers=0, pin_memory=True, collate_fn=pad_collate
+            sampler=train_sampler, num_workers=0, pin_memory=True, collate_fn=pad_collate, worker_init_fn=seed_worker
         )
         
         # All ranks need a val_loader if validate_one_epoch is called, 
@@ -139,8 +118,11 @@ def train_val_pipeline(rank, world_size, config, train_cache_path, val_cache_pat
         val_loader = DataLoader(val_ds, batch_size=active_config["data"]["batch_size"], shuffle=False, collate_fn=pad_collate)
 
         model = PrecursorChargeStateTransformerEncoder(
-            **active_config["model"], max_seq_len=active_config["shared_of_data_n_model"]["max_seq_len"], alphabet=PTMS_ALPHABET
+            **active_config["model"], max_seq_len=active_config["shared_of_data_n_model"]["max_seq_len"], alphabet=ALPHABET_UNMOD
         ).to(device)
+        #sd = torch.load('/cmnfs/proj/CSD_pred/seitz_ptm_integration/base_model_state_dict.pt', weights_only=False)
+        #model.load_state_dict(sd)
+        model = torch.nn.SyncBatchNorm.convert_sync_batchnorm(model)
         model = DDP(model, device_ids=[rank], output_device=rank)
 
         criterion = initialize_loss_criterion(
@@ -154,7 +136,6 @@ def train_val_pipeline(rank, world_size, config, train_cache_path, val_cache_pat
 
         #print(time.time())
         for epoch in range(active_config["training"]["number_of_epochs"]):
-            print(epoch)
             train_sampler.set_epoch(epoch)
             model.train()
             train_loss_sum = torch.tensor(0.0).to(device)
@@ -255,6 +236,7 @@ def train_val_pipeline(rank, world_size, config, train_cache_path, val_cache_pat
         cleanup()
 
 if __name__ == "__main__":
+    #os.environ["CUDA_VISIBLE_DEVICES"] = "3,2,1"
     # Ensure deterministic behavior of all components, that use random number generators
     # (partially under the hood, e.g., weight initialization, random shuffling of data, stochastic optimizers)
     torch.backends.cudnn.deterministic = True
@@ -272,26 +254,21 @@ if __name__ == "__main__":
         config = yaml.safe_load(stream)
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
-    config["shared_of_data_n_model"]["alphabet"] = 'extended PTMS_ALPHABET'
 
     #print(time.time())
     # Step 1: Process and Cache once in main process
     print("Main Process: Preparing HuggingFace cache...")
-    full_data = ChargeStateDataset(
-        **config["data"], **config["shared_of_data_n_training"],
-        max_seq_len=config["shared_of_data_n_model"]["max_seq_len"],
-        alphabet=PTMS_ALPHABET
-    )
+    full_data = load_data(config, config["shared_of_data_n_model"]["alphabet"])
 
-    train_cache_path = os.path.abspath("./tmp_train_dataset")
-    val_cache_path = os.path.abspath("./tmp_val_dataset")
+    train_cache_path = os.path.abspath(f"./tmp_train_dataset")
+    val_cache_path = os.path.abspath(f"./tmp_val_dataset")
     
     full_data.tensor_train_data.dataset.save_to_disk(train_cache_path)
     full_data.tensor_val_data.dataset.save_to_disk(val_cache_path)
     #print(time.time())
 
     # Step 2: Spawn
-    world_size = 3
+    world_size = 2
     mp.spawn(train_val_pipeline, args=(world_size, config, train_cache_path, val_cache_path), nprocs=world_size, join=True)
 
     shutil.rmtree(train_cache_path)

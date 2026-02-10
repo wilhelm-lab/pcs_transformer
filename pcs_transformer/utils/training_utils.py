@@ -16,7 +16,7 @@ import torch
 import torch.optim as optim
 from dlomix.data.charge_state import ChargeStateDataset
 from dlomix.data import load_processed_dataset
-from dlomix.constants import PTMS_ALPHABET
+from dlomix.constants import ALPHABET_UNMOD
 from torchinfo import summary
 from torchview import draw_graph
 
@@ -36,7 +36,7 @@ def add_modifications_to_alphabet(alphabet):
     alphabet["[UNIMOD:27]-"] = 58
     alphabet["[UNIMOD:28]-"] = 59
     alphabet["[UNIMOD:36]-"] = 60
-    # additional assignements are already present in the following file
+    # additional assignments are already present in the following file
     with open('/cmnfs/home/students/a.seitz/data/saved_gained_atoms.pkl', 'rb') as file:
         gained_atoms = pickle.load(file)
     subs = pd.read_csv('/cmnfs/home/students/a.seitz/data/aa_substitutions_list.csv')
@@ -114,12 +114,12 @@ def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
     # if not processed, load data and store processed data
     else:
         print('Dataset needs to be processed first. This can take some time.')
-        alphabet = add_modifications_to_alphabet(alphabet)
+        #alphabet = add_modifications_to_alphabet(alphabet)
         dataset = ChargeStateDataset(
             **config['data'],
             **config['shared_of_data_n_training'],
             max_seq_len=config["shared_of_data_n_model"]["max_seq_len"],
-            alphabet=alphabet,
+            alphabet=ALPHABET_UNMOD,
         )
         if config['load_data']["save"]:
             dataset.save_to_disk(DATASET_DIR / name)
@@ -396,8 +396,7 @@ def get_data(config, device):
     Author:
         Ayla Schröder
     """
-    PTMS_ALPHABET = add_modifications_to_alphabet(PTMS_ALPHABET)
-    data = load_data(config, PTMS_ALPHABET)
+    data = load_data(config, ALPHABET_UNMOD)
 
     # create example data
     # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
