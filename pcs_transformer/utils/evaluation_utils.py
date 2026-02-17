@@ -234,50 +234,53 @@ def apply_eval_metrics_per_seq(
     return eval_metrics_per_seq
 
 
-def apply_eval_metrics_batchwise(
+def apply_eval_metrics_mean_across_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
-    eval_metrics_per_batch: dict,
+    eval_metrics_mean_across_seq: dict,
     device: torch.device,
 ) -> dict:
     """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 (mean) value across whole batch
 
     This method is called once per batch. Each time, the eval metric outputs (mean per batch) are successively added
-    to the corresponding entry in the dict eval_metrics_per_batch.
+    to the corresponding entry in the dict eval_metrics_mean_across_seq.
     These summed mean metrics per batch will later be divided by the of batches.
 
     Args:
         predicted_label (torch.Tensor): predicted labels
         actual_label (torch.Tensor): actual labels
-        eval_metrics_per_batch (dict): dictionary to store evaluation metrics
+        eval_metrics_mean_across_seq (dict): dictionary to store evaluation metrics.
+            Format: {metric_name: metric_value}, where metric_value is a single value,
+            this value is zero in the beginning, to which the mean metric value
+            per batch is added in each call of this method.
         device (torch.device): device where the tensors are
     Returns:
-        dict (eval_metrics_per_batch): dictionary with summed-up batch-wise mean per evaluation metric
+        dict (eval_metrics_mean_across_seq): dictionary with summed-up batch-wise mean per evaluation metric
 
     Author: Ayla Schröder
     """
-    # create copy of eval_metrics_per_batch dict, but empty, to not mix per batch & per seq. values
-    eval_metrics_per_batch_local = {}
-    for k, v in eval_metrics_per_batch.items():
-        eval_metrics_per_batch_local[k] = []
+    # create copy of eval_metrics_mean_across_seq dict, but empty, to not mix per batch & per seq. values
+    eval_metrics_mean_across_seq_local = {}
+    for k, v in eval_metrics_mean_across_seq.items():
+        eval_metrics_mean_across_seq_local[k] = []
 
-    # feed predicted_label, actual_label and eval_metrics_per_batch_local to sequence-wise method
-    eval_metrics_per_batch_local = apply_eval_metrics_per_seq(
+    # feed predicted_label, actual_label and eval_metrics_mean_across_seq_local to sequence-wise method
+    eval_metrics_mean_across_seq_local = apply_eval_metrics_per_seq(
         predicted_label=predicted_label,
         actual_label=actual_label,
-        eval_metrics_per_seq=eval_metrics_per_batch_local,
+        eval_metrics_per_seq=eval_metrics_mean_across_seq_local,
         device=device,
     )
 
     # form mean per metric
-    for k, v in eval_metrics_per_batch_local.items():
+    for k, v in eval_metrics_mean_across_seq_local.items():
         if k == "val_loss" or k == "train_loss":
             continue
         else:
-            # join the lists of tensors to a numpy array, then calc. mean across seq.
-            eval_metrics_per_batch[k] += torch.cat(v).mean().item()
+            # v is a list with a single tensor in it
+            eval_metrics_mean_across_seq[k] += v[0].mean().item()
 
-    return eval_metrics_per_batch
+    return eval_metrics_mean_across_seq
 
 
 def global_multilabel_classification_eval_metrices(

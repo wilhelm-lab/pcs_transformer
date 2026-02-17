@@ -10,7 +10,7 @@ __all__ = [
     "EarlyStopper",
     "metadata_tensor_collector",
     "model_summary_n_graph",
-    "apply_eval_metrics_batchwise",
+    "apply_eval_metrics_mean_across_seq",
     "model_inference",
     "masked_mean_squared_error",
     "masked_mean_absolute_error",
