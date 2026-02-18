@@ -14,7 +14,7 @@ from dlomix.data.charge_state import ChargeStateDataset
 from torchinfo import summary
 from torchview import draw_graph
 
-from .evaluation_utils import apply_eval_metrics_batchwise
+from .evaluation_utils import apply_eval_metrics_mean_across_seq
 from .loss_utils import calc_loss
 
 
@@ -506,7 +506,7 @@ def validate_one_epoch(
                 trimmed["batch_nr"] = b_nr
 
             if training_kwargs["metric_list"] is not None:
-                eval_metrics_per_batch = apply_eval_metrics_batchwise(
+                eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
                     predicted_label=val_prediction,
                     actual_label=val_label,
                     eval_metrics_per_batch=eval_metrics_per_batch,
