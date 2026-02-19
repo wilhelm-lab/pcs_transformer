@@ -1,3 +1,4 @@
+from .config_utils import load_n_parse_config
 from .evaluation_utils import *
 from .inference_utils import model_inference
 from .loss_utils import calc_loss, initialize_loss_criterion
@@ -9,7 +10,7 @@ __all__ = [
     "EarlyStopper",
     "metadata_tensor_collector",
     "model_summary_n_graph",
-    "apply_eval_metrics_batchwise",
+    "apply_eval_metrics_mean_across_seq",
     "model_inference",
     "masked_mean_squared_error",
     "masked_mean_absolute_error",
@@ -23,4 +24,5 @@ __all__ = [
     "get_data",
     "validate_one_epoch",
     "train_one_epoch",
+    "load_n_parse_config",
 ]
