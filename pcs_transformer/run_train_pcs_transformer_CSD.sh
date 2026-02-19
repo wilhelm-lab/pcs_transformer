@@ -108,7 +108,8 @@ loss:
         #scale_factor: 100
         #masking: False
         #combi_factor: 0.5
-    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
+    loss_percentile_excl_from_mean: 0.075   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
+    return_trimmed: True
     multimodal_weighting: True
 training:
     number_of_epochs: 50          # usually ~ 100, at least 20 for PCS
@@ -138,6 +139,7 @@ EOL
 echo "start job"
 
 #CUDA_LAUNCH_BLOCKING=1  # for debugging, makes CUDA operations run synchronously and crash exactly where the problem is.
+PYTHONHASHSEED=0
 
 /usr/bin/time -vo "$OUTPUT_DIR/run_stats.txt" python /cmnfs/home/a.schroeder/dev/wilhelm-lab/pcs_transformer/pcs_transformer/train_pcs_transformer.py -c $OUTPUT_DIR/config.yaml
 
