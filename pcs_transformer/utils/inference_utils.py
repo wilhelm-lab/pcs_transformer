@@ -72,11 +72,24 @@ def model_inference(
                 categorical_metadata_tensors,
             ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
-            charge_prediction = pcs_transformer_encoder(
-                src=seq,
-                list_of_scalar_meta_tensors=scalar_metadata_tensors,
-                list_of_categorical_meta_tensors=categorical_metadata_tensors,
-            )
+            if "mean_RID_embedding" in dataset_columns_to_keep:
+                # RID embedding is provided
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                    provided_cat_meta_embedding={
+                        1: torch.tensor(hugg_dataset["test"]["mean_RID_embedding"]).to(
+                            device, dtype=torch.float32
+                        )
+                    },
+                )
+            else:
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                )
             logits_predictions_vector.append(charge_prediction)
             softmax_predictions_vector.append(
                 torch.nn.functional.softmax(charge_prediction, dim=-1)
