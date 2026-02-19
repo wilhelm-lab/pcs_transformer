@@ -56,8 +56,11 @@ def model_inference(
         for met in metric_list:
             eval_metrics_per_seq[met] = []
 
+    if "mean_RID_embedding" in dataset_columns_to_keep:
+        rid_embed_whole = hugg_dataset["test"]["mean_RID_embedding"]
+
     with torch.no_grad():  # No need to compute gradients during inference
-        for batch in hugg_dataset.tensor_test_data:
+        for b_nr, batch in enumerate(hugg_dataset.tensor_test_data):
             seq = batch[seq_column]
             label = batch[label_column]
             label_vectors.append(label)
@@ -65,6 +68,7 @@ def model_inference(
             seq, label = seq.to(device, dtype=torch.long), label.to(
                 device, dtype=torch.float32
             )
+            batch_size = seq.shape[0]
 
             # extract the metadata tensors from batch via names in metadata_col_list
             (
@@ -73,13 +77,17 @@ def model_inference(
             ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
             if "mean_RID_embedding" in dataset_columns_to_keep:
-                # RID embedding is provided
+                # RID embedding is provided, need to access only current batch
+                id_embed_curr_batch = rid_embed_whole[
+                    b_nr * batch_size : (b_nr + 1) * batch_size
+                ]
+
                 charge_prediction = pcs_transformer_encoder(
                     src=seq,
                     list_of_scalar_meta_tensors=scalar_metadata_tensors,
                     list_of_categorical_meta_tensors=categorical_metadata_tensors,
                     provided_cat_meta_embedding={
-                        1: torch.tensor(hugg_dataset["test"]["mean_RID_embedding"]).to(
+                        1: torch.tensor(id_embed_curr_batch).to(
                             device, dtype=torch.float32
                         )
                     },
