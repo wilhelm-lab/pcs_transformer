@@ -114,7 +114,7 @@ loss:
 training:
     number_of_epochs: 50          # usually ~ 100, at least 20 for PCS
     metric_list: None  #[
-        #"euclid_dist", "mae", "mse", "root_cosine_sim", "js_div", "wasserstein",
+        #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
         #"pcc",
         #]   # or None
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations

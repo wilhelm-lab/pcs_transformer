@@ -274,7 +274,7 @@ def apply_eval_metrics_mean_across_seq(
 
     # form mean per metric
     for k, v in eval_metrics_mean_across_seq_local.items():
-        if k == "val_loss" or k == "train_loss":
+        if k == "val_loss" or k == "train_loss" or len(v) == 0:
             continue
         else:
             # v is a list with a single tensor in it

@@ -509,7 +509,7 @@ def validate_one_epoch(
                 eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
                     predicted_label=val_prediction,
                     actual_label=val_label,
-                    eval_metrics_per_batch=eval_metrics_per_batch,
+                    eval_metrics_mean_across_seq=eval_metrics_per_batch,
                     device=device,
                 )
 
