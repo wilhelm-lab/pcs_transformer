@@ -38,6 +38,10 @@ def load_n_parse_config(config_path: str) -> dict:
     if config["model"]["categorical_meta_feat_nr_cat"] == "None":
         config["model"]["categorical_meta_feat_nr_cat"] = None
 
+    config["model"]["metadata_embedding_dim"] = int(
+        config["model"]["metadata_embedding_dim"]
+    )
+
     if config["model"]["meta_integration_way"] == "None":
         config["model"]["meta_integration_way"] = None
 
