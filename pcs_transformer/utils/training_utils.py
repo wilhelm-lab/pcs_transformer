@@ -415,7 +415,7 @@ def train_one_epoch(
             # add batch nr
             trimmed["batch_nr"] = b_nr
 
-        train_loss.backward(torch.ones_like(train_loss))
+        train_loss.backward()  # torch.ones_like(train_loss) # not needed for scalar loss
         optimizer.step()
 
         train_step_count += len(train_seq)

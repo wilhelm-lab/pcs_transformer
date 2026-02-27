@@ -89,7 +89,7 @@ def model_inference(
                     provided_cat_meta_embedding={
                         1: torch.tensor(id_embed_curr_batch).to(
                             device, dtype=torch.float32
-                        )
+                        )  # the index of 1 assumes RID is used in combi with & after PID
                     },
                 )
             else:
