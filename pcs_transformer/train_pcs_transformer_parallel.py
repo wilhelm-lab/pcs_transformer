@@ -74,7 +74,7 @@ def setup(rank, world_size):
     torch.cuda.set_device(rank)
     os.environ['MASTER_ADDR'] = 'localhost'
     os.environ['MASTER_PORT'] = '12355'
-    # High timeout to prevent disconnects during long validation/logging
+    # High timeout to prevent disconnects during long data loading
     dist.init_process_group("nccl", rank=rank, world_size=world_size, timeout=timedelta(minutes=150))
 
 def seed_worker():
@@ -236,7 +236,7 @@ def train_val_pipeline(rank, world_size, config, train_cache_path, val_cache_pat
         cleanup()
 
 if __name__ == "__main__":
-    #os.environ["CUDA_VISIBLE_DEVICES"] = "3,2,1"
+    os.environ["CUDA_VISIBLE_DEVICES"] = "3,2,0"
     # Ensure deterministic behavior of all components, that use random number generators
     # (partially under the hood, e.g., weight initialization, random shuffling of data, stochastic optimizers)
     torch.backends.cudnn.deterministic = True
@@ -246,6 +246,17 @@ if __name__ == "__main__":
     torch.cuda.manual_seed_all(hash("so runs are repeatable") % 2**32 - 1)
         
     print(torch.cuda.device_count())
+    # Device configuration
+    print(
+        "GPU available:", torch.cuda.is_available()
+    )  # Should return True if CUDA is available
+    if torch.cuda.is_available():
+        print(
+            "available GPU name", torch.cuda.get_device_name(0)
+        )  # Should return the name of the GPU
+    device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+    print(f"device used for this run: {device}")
+
     parser = argparse.ArgumentParser()
     parser.add_argument("-c", "--config_path", required=True)
     args = parser.parse_args()
@@ -268,7 +279,7 @@ if __name__ == "__main__":
     #print(time.time())
 
     # Step 2: Spawn
-    world_size = 2
+    world_size = 3
     mp.spawn(train_val_pipeline, args=(world_size, config, train_cache_path, val_cache_path), nprocs=world_size, join=True)
 
     shutil.rmtree(train_cache_path)

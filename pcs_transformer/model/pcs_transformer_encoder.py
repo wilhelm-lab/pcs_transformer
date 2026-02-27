@@ -140,20 +140,20 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             )
         print("--> total # of metadata features:", self.total_metadata_features)
 
+        # embedding is twice as long when PTMs used
+        if self.use_ptms_for_prediction:
+            self.transformer_input_dim = self.embedding_output_dim * 2
+        else:
+            self.transformer_input_dim = self.embedding_output_dim
+
         # embedding & positional encoding of sequence input
         self.encoder_embedding = nn.Embedding(
             num_embeddings=self.embeddings_count,
             embedding_dim=self.embedding_output_dim,
         )
         self.positional_encoding = PositionalEncoding(
-            d_model=self.embedding_output_dim * 2, max_seq_length=self.max_seq_len
+            d_model=self.transformer_input_dim, max_seq_length=self.max_seq_len
         )
-
-        # embedding is twice as long when PTMs used
-        if self.use_ptms_for_prediction:
-            self.transformer_input_dim = self.embedding_output_dim * 2
-        else:
-            self.transformer_input_dim = self.embedding_output_dim
 
         # instantiate a list of TransformerEncoder layers
         self.encoder_layers = nn.ModuleList(
@@ -320,10 +320,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # encoding of PTMs and concatenation with encoded sequences
         # output shape: (batch_size, seq_length, embedding_output_dim * 2) -> TODO check that really batch_size
         if self.ptm_aa_fusion and encoded_ptm is not None:
-            #logger.debug("before ptm fusion: %s", x.shape)
-            #logger.debug("before ptm fusion enc ptm: %s", encoded_ptm.shape)
+            #print("before ptm fusion: %s", x.shape)
+            #print("before ptm fusion enc ptm: %s", encoded_ptm.shape)
             x = self.ptm_aa_fusion([x, encoded_ptm])
-            #logger.debug("concatenated after fusion: %s", x.shape)
+            #print("concatenated after fusion: %s", x.shape)
         
         x = self.positional_encoding(x)
 
