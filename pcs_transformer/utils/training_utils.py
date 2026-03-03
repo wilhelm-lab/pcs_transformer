@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Iterable, Tuple, Union
 
 import numpy as np
-import pandas as pd
 import torch
 import torch.optim as optim
 from dlomix.data.charge_state import ChargeStateDataset
@@ -20,47 +19,8 @@ from dlomix.constants import ALPHABET_UNMOD
 from torchinfo import summary
 from torchview import draw_graph
 
-from .evaluation_utils import apply_eval_metrics_batchwise, global_multiclass_classification_eval_metrices
+from .evaluation_utils import apply_eval_metrics_mean_across_seq, global_multiclass_classification_eval_metrices
 from .loss_utils import calc_loss
-
-
-def add_modifications_to_alphabet(alphabet):
-    """
-    Addition of modifications and modification-substitution combinations to the alphabet.
-    
-    :param dict alphabet: The alphabet containing the encoding for each possible token into a number.
-
-    :return: A dictionary containing the input alphabet with additional assignments. 
-    """
-    alphabet["C[UNIMOD:6]"] = 57
-    alphabet["[UNIMOD:27]-"] = 58
-    alphabet["[UNIMOD:28]-"] = 59
-    alphabet["[UNIMOD:36]-"] = 60
-    # additional assignments are already present in the following file
-    with open('/cmnfs/home/students/a.seitz/data/saved_gained_atoms.pkl', 'rb') as file:
-        gained_atoms = pickle.load(file)
-    subs = pd.read_csv('/cmnfs/home/students/a.seitz/data/aa_substitutions_list.csv')
-    # parse saved_gained_atoms file
-    for unimod in gained_atoms.keys():
-        if unimod in alphabet.keys():
-            continue
-        # find the number with which the modification or modification-substitution should be encoded
-        if len(re.findall('UNIMOD:', unimod)) == 1:
-            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', unimod)[:-1])
-            if unimod_id not in list(subs['record_id']):
-                continue
-            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
-            encoded_number = alphabet[orig_aa]
-        else:
-            wo_mod = re.sub(r'\[UNIMOD:\d{1,4}\]$', '', unimod)
-            unimod_id = int(re.sub(r'\w?\[UNIMOD:', '', wo_mod)[:-1])
-            if unimod_id not in list(subs['record_id']):
-                continue
-            orig_aa = subs.loc[subs['record_id'] == unimod_id, 'to_aa'].item()
-            mod = re.findall(r'\[UNIMOD:\d{1,4}\]$', unimod)[0]
-            encoded_number = alphabet[f'{orig_aa}{mod}']
-        alphabet[unimod] = encoded_number
-    return alphabet
 
 
 def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
@@ -127,7 +87,6 @@ def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
 
     return dataset
 
-
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
     """save training checkpoint
     Args:
@@ -137,11 +96,10 @@ def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
         scheduler: scheduler to save
         epoch: current epoch number
     """
-    model_to_save = model.module if hasattr(model, "module") else model # added for parallelization
     torch.save(
         {
             "epoch": epoch,
-            "model_state": model_to_save.state_dict(),
+            "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict() if scheduler else None,
             "torch_rng": torch.get_rng_state(),
@@ -458,10 +416,12 @@ def train_one_epoch(
     optimizer,
     criterion,
     loss_percentile_excl_from_mean,
+    multimodal_weighting,
     scheduler,
     training_kwargs,
     device,
     train_step_count_start=0,
+    return_trimmed=False,
 ):
     """Train the model for one epoch
     Args:
@@ -477,6 +437,8 @@ def train_one_epoch(
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
     Returns:
         _type_: sum of training losses for the epoch, updated training step count
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author:
         Ayla Schröder
@@ -487,7 +449,7 @@ def train_one_epoch(
 
     for b_nr, batch in enumerate(train_loader, start=1):
         train_seq = batch[data_column_kwargs["sequence_column"]].to(
-            device, dtype=torch.long # torch.int16??
+            device, dtype=torch.long
         )
         train_label = batch[data_column_kwargs["label_column"]].to(
             device, dtype=torch.float32
@@ -513,9 +475,19 @@ def train_one_epoch(
             list_of_categorical_meta_tensors=cat_meta,
         )
 
-        train_loss = calc_loss(
-            prediction, train_label, criterion, loss_percentile_excl_from_mean
+        train_loss, trimmed = calc_loss(
+            prediction=prediction,
+            label=train_label,
+            criterion=criterion,
+            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+            multimodal_weighting=multimodal_weighting,
+            return_trimmed=return_trimmed,
+            sample_sequences=train_seq,
         )
+        if trimmed is not None:
+            # add batch nr
+            trimmed["batch_nr"] = b_nr
+
         train_loss.backward(torch.ones_like(train_loss))
         optimizer.step()
 
@@ -532,7 +504,7 @@ def train_one_epoch(
         #     training_kwargs=training_kwargs,
         # )
 
-    return train_loss_sum, train_step_count
+    return train_loss_sum, train_step_count, trimmed
 
 
 def validate_one_epoch(
@@ -541,8 +513,10 @@ def validate_one_epoch(
     data_column_kwargs,
     criterion,
     loss_percentile_excl_from_mean,
+    multimodal_weighting,
     training_kwargs,
     device,
+    return_trimmed: bool = False,
 ):
     """Validate the model for one epoch
     Args:
@@ -553,8 +527,11 @@ def validate_one_epoch(
         loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
         training_kwargs (_type_): training kwargs from config
         device (_type_): device to be used
+        return_trimmed (bool): whether to return trimmed samples
     Returns:
         _type_: sum of validation losses for the epoch, evaluation metrics per batch
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author:
         Ayla Schröder
@@ -568,7 +545,7 @@ def validate_one_epoch(
             eval_metrics_per_batch[met] = 0.0
 
     with torch.no_grad():
-        for val_batch in val_loader:
+        for b_nr, val_batch in enumerate(val_loader, start=1):
             val_seq = val_batch[data_column_kwargs["sequence_column"]].to(
                 device, dtype=torch.long
             )
@@ -593,10 +570,21 @@ def validate_one_epoch(
                 list_of_categorical_meta_tensors=cat_meta,
             )
 
-            val_loss_sum += calc_loss(
-                val_prediction, val_label, criterion, loss_percentile_excl_from_mean
-            ).item()
-            
+            val_loss, trimmed = calc_loss(
+                prediction=val_prediction,
+                label=val_label,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+                multimodal_weighting=multimodal_weighting,
+                return_trimmed=return_trimmed,
+                sample_sequences=val_seq,
+            )
+            val_loss_sum += val_loss.item()
+
+            if trimmed is not None:
+                # add batch nr
+                trimmed["batch_nr"] = b_nr
+
             # TODO get predicted cs as single column
             predicted_dom = [int(torch.argmax(pred) + 1) for pred in val_prediction]
             dom_label = [int(torch.argmax(label) + 1) for label in val_batch['dominant_cs_vector']]
@@ -606,7 +594,7 @@ def validate_one_epoch(
 
             # compute global classification metrics & add to metrics dict
             eval_metrics_per_batch = global_multiclass_classification_eval_metrices(
-                outpath='', #OUTDIR / f"confusion_matrices/{model_name}{orig_dataset_name}{best_pxd_id}_confusion_matrix",
+                outpath='', # OUTDIR / f"confusion_matrices/{model_name}{orig_dataset_name}{best_pxd_id}_confusion_matrix",
                 predicted_label=pred_cs,
                 actual_label=actual_cs, 
                 global_eval_metrics=eval_metrics_per_batch,
@@ -616,14 +604,14 @@ def validate_one_epoch(
 
             # relative charge state
             '''if training_kwargs["metric_list"] is not None:
-                eval_metrics_per_batch = apply_eval_metrics_batchwise(
+                eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
                     predicted_label=val_prediction,
                     actual_label=val_label,
-                    eval_metrics_per_batch=eval_metrics_per_batch,
+                    eval_metrics_mean_across_seq=eval_metrics_per_batch,
                     device=device,
                 )'''
-            
-    return val_loss_sum, eval_metrics_per_batch
+
+    return val_loss_sum, eval_metrics_per_batch, trimmed
 
 
 def compute_epoch_metrics(

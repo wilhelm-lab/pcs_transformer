@@ -12,10 +12,17 @@ from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    CRPS_RootCosineLoss,
+    CRPSLoss,
     EuclideanDistanceLoss,
+    JSDivergenceLoss,
     KLMSELoss,
-    RootCosineSimilarity,
+    KLRootCosineLoss,
+    RootCosineDistance,
     SoftCrossEntropyLoss,
+    Wasserstein_JSDivergenceLoss,
+    WassersteinLoss,
+    WassersteinRootCosineLoss,
 )
 
 available_losses = {
@@ -26,9 +33,16 @@ available_losses = {
     "euclidean_distance_loss": EuclideanDistanceLoss,
     "kl_div_loss": AdjustedKLDivLoss,
     "kl_mse_loss": KLMSELoss,
-    "root_cosine_similarity_loss": RootCosineSimilarity,
-    "cosine_similarity_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
+    "root_cosine_loss": RootCosineDistance,
+    "cosine_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
     "soft_cross_entropy_loss": SoftCrossEntropyLoss,
+    "kl_root_cos_loss": KLRootCosineLoss,
+    "wasserstein_loss": WassersteinLoss,
+    "js_div_loss": JSDivergenceLoss,
+    "crps_loss": CRPSLoss,
+    "wasserstein_root_cosine_loss": WassersteinRootCosineLoss,
+    "crps_root_cosine_loss": CRPS_RootCosineLoss,
+    "wasserstein_js_div_loss": Wasserstein_JSDivergenceLoss,
     # TODO add more (custom) losses here
 }
 
@@ -77,50 +91,89 @@ def calc_loss(
     prediction: torch.Tensor,
     label: torch.Tensor,
     criterion: torch.nn.Module,
-    loss_percentile_excl_from_mean: float = None,
+    loss_percentile_excl_from_mean: float | None = None,
+    multimodal_weighting: bool = False,
+    max_weight: float = 4.0,
+    return_trimmed: bool = False,
+    sample_sequences: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """calculate loss
-
-    The loss is calculated using the selected loss function. The loss function is applied to the prediction and label.
+    """
+    Calculate loss with optional percentile trimming and optional multimodality weighting.
 
     Args:
-        prediction (torch.Tensor): model prediction of shape (batch_size, nr_of_charge_states)
-        label (torch.Tensor): true label
+        prediction (torch.Tensor): shape (batch_size, nr_of_charge_states)
+        label (torch.Tensor): PMF labels, same shape as prediction
         criterion (torch.nn.Module): loss function
-        loss_percentile_excl_from_mean (float): percentile of the worst predictions, which are to be ignored in the loss calculation.
-            This requires the criterion being instantiated with reduction = "none". Defaults to None.
+        loss_percentile_excl_from_mean (float, optional): percentile of worst losses to exclude
+        multimodal_weighting (bool): whether to up-weight multimodal samples
+        max_weight (float): cap for multimodal weights
+        return_trimmed (bool): whether to return trimmed samples
+        sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length)
 
     Returns:
-        loss (torch.Tensor): calculated loss
+        torch.Tensor:
+            scalar loss
+        trimmed : dict | None
+            Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author: Ayla Schröder
     """
-    # some special cases for certain loss functions
+
+    # --- compute per-sample loss ---
     if isinstance(criterion, nn.CrossEntropyLoss):
-        # this is the dominant charge state case
-        # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
-
     else:
-        # all the other loss functions
         loss = criterion(prediction, label)
 
-    # TODO remove again
-    # print(loss.shape, loss.dim())
-    # print(loss)
+    needs_per_sample = (
+        loss_percentile_excl_from_mean is not None or multimodal_weighting
+    )
 
-    # filter distribution of seq-wise losses to exclude worst percentile (loss_percentile_excl_from_mean)
+    if needs_per_sample and criterion.reduction != "none":
+        raise ValueError(
+            "Trimming and/or weighting require criterion.reduction == 'none'."
+        )
+
+    # optional trimming (based on RAW loss)
+    trimmed = None
     if loss_percentile_excl_from_mean is not None:
-        if criterion.reduction != "none":
-            raise ValueError(
-                "loss_percentile_excl_from_mean != None requires the loss criterion to be instantiated with reduction='none'."
-            )
         upper = torch.quantile(loss, 1 - loss_percentile_excl_from_mean)
+        mask = loss <= upper
 
-        # remove stuff bigger/worse than loss_percentile_excl_from_mean percentile & calc mean on filtered losses
-        filtered_losses = loss[loss <= upper]
-        return filtered_losses.mean()
+        if return_trimmed:
+            # save the trimmed samples for logging
+            trimmed_mask = ~mask
+            if trimmed_mask.any():
+                trimmed = {
+                    "prediction": prediction[trimmed_mask].detach().cpu(),
+                    "label": label[trimmed_mask].detach().cpu(),
+                    "loss": loss[trimmed_mask].detach().cpu(),
+                    "sequence": sample_sequences[trimmed_mask].detach().cpu()
+                    if sample_sequences is not None
+                    else None,
+                }
+        # apply trimming
+        loss = loss[mask]
+        label = label[mask]
 
-    else:
-        return loss
+    # optional multimodality weighting
+    if multimodal_weighting:
+        # number of active modes (robust to soft PMFs)
+        n_modes = (label > 0).sum(dim=1)
+
+        # sublinear + capped weighting
+        weights = torch.sqrt(n_modes.float())
+        weights = torch.clamp(weights, max=max_weight)
+
+        # normalize weights AFTER trimming
+        weights = weights / weights.sum()
+
+        # equivalent to mean per batch
+        return (weights * loss).sum(), trimmed
+
+    # no weighting
+    final_loss = (
+        loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
+    )
+    return final_loss, trimmed

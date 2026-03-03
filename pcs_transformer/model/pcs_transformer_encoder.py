@@ -101,7 +101,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         self.num_transformer_layers = num_transformer_layers
         self.num_charges = num_charges
         self.model_flavour = model_flavour
-        self.sigmoid_final_activation = sigmoid_final_activation
 
         self.sequence_key = sequence_key
         self.use_ptms_for_prediction = use_ptms_for_prediction
@@ -232,14 +231,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # activation - different options depending on prediction task
         if self.model_flavour == "relative":
             # regression problem
-            if self.sigmoid_final_activation:
-                # Omar & Florian found, sigmoid activation actually worked better for MS2-based PROSPECT data
-                self.final_activation = nn.Sigmoid()
-            else:
-                # normal case
-                self.final_activation = (
-                    nn.Identity()  # equivalent to tf "linear" == no activation
-                )
+            self.final_activation = (
+                nn.Identity()  # equivalent to tf "linear" == no activation
+            )
         elif self.model_flavour == "observed":
             # multi-label classification problem
             self.final_activation = nn.Sigmoid()  # focuses on on 0s & 1s

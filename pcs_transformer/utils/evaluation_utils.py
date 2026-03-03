@@ -24,15 +24,18 @@ from torchmetrics.classification import (
     MultilabelRecall,
     MultilabelSpecificity,
 )
-from torchmetrics.regression import PearsonCorrCoef
 
 from .custom_losses import (
     AdjustedKLDivLoss,
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    CRPSLoss,
     EuclideanDistanceLoss,
-    RootCosineSimilarity,
+    JSDivergenceLoss,
+    RootCosineDistance,
+    SoftCrossEntropyLoss,
+    WassersteinLoss,
 )
 
 
@@ -49,11 +52,12 @@ class EuclideanSimilarity(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction):
+    def __init__(self, reduction, normalization):
         super().__init__()
         self.reduction = reduction
-        # no reduction -> per sequence output
-        self.euclid_dist = EuclideanDistanceLoss(reduction=reduction)
+        self.euclid_dist = EuclideanDistanceLoss(
+            reduction=reduction, normalization=normalization
+        )
 
     def forward(self, y_pred, y_true):
         euclid_distance = self.euclid_dist(y_pred, y_true)
@@ -61,7 +65,30 @@ class EuclideanSimilarity(nn.Module):
         return euclid_similarity
 
 
-def spectral_distance(y_true, y_pred):
+def pcc_per_sequence(y_true, y_pred, eps=1e-8):
+    """Pearson correlation coefficient per sequence.
+
+    Args:
+        y_true (torch.Tensor): true labels
+        y_pred (torch.Tensor): predicted labels
+        eps (float, optional): small value to avoid division by zero. Defaults to 1e-8.
+
+    Returns:
+        torch.Tensor: Pearson correlation coefficient per sequence
+
+    """
+    y_true_centered = y_true - torch.mean(y_true, dim=-1, keepdim=True)
+    y_pred_centered = y_pred - torch.mean(y_pred, dim=-1, keepdim=True)
+
+    covariance = torch.sum(y_true_centered * y_pred_centered, dim=-1)
+    y_true_std = torch.sqrt(torch.sum(y_true_centered**2, dim=-1))
+    y_pred_std = torch.sqrt(torch.sum(y_pred_centered**2, dim=-1))
+
+    pcc = covariance / (y_true_std * y_pred_std + eps)
+    return pcc
+
+
+def spectral_distance(y_true, y_pred, eps=1e-8):
     """Spectral distance metric.
 
     Function copied from dlomix, but adjusted to work with our CSD vectors
@@ -81,12 +108,9 @@ def spectral_distance(y_true, y_pred):
     y_true = y_true.float()
     y_pred = y_pred.float()
 
-    # Small epsilon for numerical stability
-    eps = torch.finfo(torch.float32).eps
-
     # L2-normalized vectors
-    pred_norm = torch.nn.functional.normalize(y_pred + eps, p=2, dim=-1)
-    true_norm = torch.nn.functional.normalize(y_true + eps, p=2, dim=-1)
+    pred_norm = F.normalize(y_pred, p=2, dim=-1, eps=eps)
+    true_norm = F.normalize(y_true, p=2, dim=-1, eps=eps)
 
     # Dot product
     product = torch.sum(pred_norm * true_norm, dim=1)
@@ -137,24 +161,36 @@ def apply_eval_metrics_per_seq(
 
     Author: Ayla Schröder
     """
+    # for now, reusing custom loss functions as evaluation metrics --> will reduce to meaningful set later
+    # TODO clean this up, also via dict - need to handle diff. params required for certain metrics
 
     if "euclid_dist" in eval_metrics_per_seq.keys():
-        ed = EuclideanDistanceLoss(reduction="none").to(device)
+        ed = EuclideanDistanceLoss(reduction="none", normalization="entmax").to(device)
         eval_metrics_per_seq["euclid_dist"].append(ed(predicted_label, actual_label))
     if "euclid_sim" in eval_metrics_per_seq.keys():
-        es = EuclideanSimilarity(reduction="none").to(device)
+        es = EuclideanSimilarity(reduction="none", normalization="entmax").to(device)
         eval_metrics_per_seq["euclid_sim"].append(es(predicted_label, actual_label))
-    if "cosine_sim" in eval_metrics_per_seq.keys():
-        # cosine similarity of 1 == the same, 0 == orthogonal, -1 == inverse direction
-        cos = CosineLoss(reduction="none").to(device)
-        eval_metrics_per_seq["cosine_sim"].append(
-            cos(predicted_label, actual_label)
-        )  # (used by Gorshkov as loss & metric)
-    if "root_cosine_sim" in eval_metrics_per_seq.keys():
-        rcs = RootCosineSimilarity(reduction="none").to(device)
-        eval_metrics_per_seq["root_cosine_sim"].append(
-            rcs(predicted_label, actual_label)
-        )
+    if "mse" in eval_metrics_per_seq.keys():
+        mse = AdjustedMSELoss(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["mse"].append(mse(predicted_label, actual_label))
+    if "masked_mse" in eval_metrics_per_seq.keys():
+        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        mmse = AdjustedMSELoss(
+            reduction="none", normalization="entmax", masking=True
+        ).to(device)
+        eval_metrics_per_seq["masked_mse"].append(mmse(predicted_label, actual_label))
+    if "mae" in eval_metrics_per_seq.keys():
+        mae = AdjustedMAELoss(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["mae"].append(mae(predicted_label, actual_label))
+    if "masked_mae" in eval_metrics_per_seq.keys():
+        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        mmae = AdjustedMAELoss(
+            reduction="none", normalization="entmax", masking=True
+        ).to(device)
+        eval_metrics_per_seq["masked_mae"].append(mmae(predicted_label, actual_label))
+    if "soft_ce" in eval_metrics_per_seq.keys():
+        soft_ce = SoftCrossEntropyLoss(reduction="none").to(device)
+        eval_metrics_per_seq["soft_ce"].append(soft_ce(predicted_label, actual_label))
     if "cross_entropy" in eval_metrics_per_seq.keys():
         # reduction "none" returns 1 value per sequence
         # CrossEntropyLoss expects only the index of the dominant class for the label, the prediction is the raw logits
@@ -162,101 +198,89 @@ def apply_eval_metrics_per_seq(
         eval_metrics_per_seq["cross_entropy"].append(
             F.cross_entropy(predicted_label, class_indices, reduction="none")
         )
-        # TODO consider using nn.CrossEntropyLoss(reduction="none"),  # not now, cause doesn't make sense for CSD vectors
-    if "mae" in eval_metrics_per_seq.keys():
-        mae = AdjustedMAELoss(reduction="none").to(device)
-        eval_metrics_per_seq["mae"].append(
-            mae(predicted_label, actual_label)
-        )  # - suggested by MW
-    if "mse" in eval_metrics_per_seq.keys():
-        mse = AdjustedMSELoss(reduction="none").to(device)
-        eval_metrics_per_seq["mse"].append(
-            mse(predicted_label, actual_label)
-        )  # - (used by most CSPred papers as loss) - the CSs are "independent" --> dis-favours individual dominant proportions
-    if "masked_mae" in eval_metrics_per_seq.keys():
-        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
-        mmae = AdjustedMAELoss(reduction="none", masking=True).to(device)
-        eval_metrics_per_seq["masked_mae"].append(mmae(predicted_label, actual_label))
-    if "masked_mse" in eval_metrics_per_seq.keys():
-        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
-        mmse = AdjustedMSELoss(reduction="none", masking=True).to(device)
-        eval_metrics_per_seq["masked_mse"].append(mmse(predicted_label, actual_label))
-    if "pcc" in eval_metrics_per_seq.keys():
-        # needs to know the nr. of sequences (size of batch) & input needs to be transposed
-        pcc = PearsonCorrCoef(num_outputs=predicted_label.shape[0]).to(device)
-        eval_metrics_per_seq["pcc"].append(
-            pcc(
-                predicted_label.float().T, actual_label.float().T
-            )  # transpose cause want pcc per sequence
-        )
+        # TODO consider using nn.CrossEntropyLoss(reduction="none"),  # not now, cause not needed for CSD vectors
     if "kl_div" in eval_metrics_per_seq.keys():
         kl = AdjustedKLDivLoss(reduction="none").to(device)
         eval_metrics_per_seq["kl_div"].append(kl(predicted_label, actual_label))
+    if "cosine_dist" in eval_metrics_per_seq.keys():
+        cos = CosineLoss(reduction="none").to(device)
+        eval_metrics_per_seq["cosine_dist"].append(cos(predicted_label, actual_label))
+    if "root_cosine_dist" in eval_metrics_per_seq.keys():
+        rcs = RootCosineDistance(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["root_cosine_dist"].append(
+            rcs(predicted_label, actual_label)
+        )
+    if "wasserstein" in eval_metrics_per_seq.keys():
+        ws = WassersteinLoss(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["wasserstein"].append(ws(predicted_label, actual_label))
+    if "js_div" in eval_metrics_per_seq.keys():
+        js = JSDivergenceLoss(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["js_div"].append(js(predicted_label, actual_label))
+    if "crps" in eval_metrics_per_seq.keys():
+        crps = CRPSLoss(reduction="none", normalization="entmax").to(device)
+        eval_metrics_per_seq["crps"].append(crps(predicted_label, actual_label))
 
-    # if "js_div" in eval_metrics_per_seq.keys():
-    #     js_div = JensenShannonDivergence(reduction="none").to(device)
-    #     # might need s.th. like:
-    #     # F.log_softmax(
-    #     #     predicted_label, dim=1
-    #     # ),  # input needs to be in log-probabilities
-    #     eval_metrics_per_seq["js_div"].append(js_div(predicted_label, actual_label))
-
+    if "pcc" in eval_metrics_per_seq.keys():
+        eval_metrics_per_seq["pcc"].append(
+            pcc_per_sequence(predicted_label, actual_label)
+        )
     if "spectral_angle" in eval_metrics_per_seq.keys():
         eval_metrics_per_seq["spectral_angle"].append(
             spectral_angle(actual_label, predicted_label)
         )
 
     # TODO add more evaluation metrics
-    # e.g. add Hinge loss w/ multiclass_mode='one-vs-all'
-    # e.g. Hamming distance for observed CSD case
 
     return eval_metrics_per_seq
 
 
-def apply_eval_metrics_batchwise(
+def apply_eval_metrics_mean_across_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
-    eval_metrics_per_batch: dict,
+    eval_metrics_mean_across_seq: dict,
     device: torch.device,
 ) -> dict:
     """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 (mean) value across whole batch
 
     This method is called once per batch. Each time, the eval metric outputs (mean per batch) are successively added
-    to the corresponding entry in the dict eval_metrics_per_batch.
+    to the corresponding entry in the dict eval_metrics_mean_across_seq.
     These summed mean metrics per batch will later be divided by the of batches.
 
     Args:
         predicted_label (torch.Tensor): predicted labels
         actual_label (torch.Tensor): actual labels
-        eval_metrics_per_batch (dict): dictionary to store evaluation metrics
+        eval_metrics_mean_across_seq (dict): dictionary to store evaluation metrics.
+            Format: {metric_name: metric_value}, where metric_value is a single value,
+            this value is zero in the beginning, to which the mean metric value
+            per batch is added in each call of this method.
         device (torch.device): device where the tensors are
     Returns:
-        dict (eval_metrics_per_batch): dictionary with summed-up batch-wise mean per evaluation metric
+        dict (eval_metrics_mean_across_seq): dictionary with summed-up batch-wise mean per evaluation metric
 
     Author: Ayla Schröder
     """
-    # create copy of eval_metrics_per_batch dict, but empty, to not mix per batch & per seq. values
-    eval_metrics_per_batch_local = {}
-    for k, v in eval_metrics_per_batch.items():
-        eval_metrics_per_batch_local[k] = []
+    # create copy of eval_metrics_mean_across_seq dict, but empty, to not mix per batch & per seq. values
+    eval_metrics_mean_across_seq_local = {}
+    for k, v in eval_metrics_mean_across_seq.items():
+        eval_metrics_mean_across_seq_local[k] = []
 
-    # feed predicted_label, actual_label and eval_metrics_per_batch_local to sequence-wise method
-    eval_metrics_per_batch_local = apply_eval_metrics_per_seq(
+    # feed predicted_label, actual_label and eval_metrics_mean_across_seq_local to sequence-wise method
+    eval_metrics_mean_across_seq_local = apply_eval_metrics_per_seq(
         predicted_label=predicted_label,
         actual_label=actual_label,
-        eval_metrics_per_seq=eval_metrics_per_batch_local,
+        eval_metrics_per_seq=eval_metrics_mean_across_seq_local,
         device=device,
     )
 
     # form mean per metric
-    for k, v in eval_metrics_per_batch_local.items():
-        if k == "val_loss" or k == "train_loss":
+    for k, v in eval_metrics_mean_across_seq_local.items():
+        if k == "val_loss" or k == "train_loss" or len(v) == 0:
             continue
         else:
-            # join the lists of tensors to a numpy array, then calc. mean across seq.
-            eval_metrics_per_batch[k] += torch.cat(v).mean().item()
+            # v is a list with a single tensor in it
+            eval_metrics_mean_across_seq[k] += v[0].mean().item()
 
-    return eval_metrics_per_batch
+    return eval_metrics_mean_across_seq
 
 
 def global_multilabel_classification_eval_metrices(
