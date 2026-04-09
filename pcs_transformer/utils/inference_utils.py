@@ -58,6 +58,8 @@ def model_inference(
 
     if "mean_RID_embedding" in dataset_columns_to_keep:
         rid_embed_whole = hugg_dataset["test"]["mean_RID_embedding"]
+    elif "best_RID_embedding" in dataset_columns_to_keep:
+        rid_embed_whole = hugg_dataset["test"]["best_RID_embedding"]
 
     with torch.no_grad():  # No need to compute gradients during inference
         for b_nr, batch in enumerate(hugg_dataset.tensor_test_data):
@@ -77,7 +79,7 @@ def model_inference(
             ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
             if "mean_RID_embedding" in dataset_columns_to_keep:
-                # RID embedding is provided, need to access only current batch
+                # mean RID embedding is provided, need to access only current batch
                 id_embed_curr_batch = rid_embed_whole[
                     b_nr * batch_size : (b_nr + 1) * batch_size
                 ]
@@ -90,6 +92,22 @@ def model_inference(
                         1: torch.tensor(id_embed_curr_batch).to(
                             device, dtype=torch.float32
                         )  # the index of 1 assumes RID is used in combi with & after PID
+                    },
+                )
+            elif "best_RID_embedding" in dataset_columns_to_keep:
+                # best RID embedding is provided, need to access only current batch
+                id_embed_curr_batch = rid_embed_whole[
+                    b_nr * batch_size : (b_nr + 1) * batch_size
+                ]
+
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                    provided_cat_meta_embedding={
+                        0: torch.tensor(id_embed_curr_batch).to(
+                            device, dtype=torch.float32
+                        )  # the index of 0 assumes RID is used alone
                     },
                 )
             else:
