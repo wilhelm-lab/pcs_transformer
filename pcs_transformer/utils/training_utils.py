@@ -23,13 +23,12 @@ from .evaluation_utils import apply_eval_metrics_mean_across_seq, global_multicl
 from .loss_utils import calc_loss
 
 
-def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
+def load_data(config: dict) -> ChargeStateDataset:
     """Check if the data that are needed have already been processed and saved previously. If so, the saved data is read again,
     else, the data is processed.
 
     Args:
         config (dict): the config read from the config file that is created upon calling the run script for the model training
-        alphabet (dict): the alphabet that is used to encode the precursor sequences
 
     Returns:
         ChargeStateDataset: the dataset using the dlomix dataset implementation
@@ -74,7 +73,6 @@ def load_data(config: dict, alphabet: dict) -> ChargeStateDataset:
     # if not processed, load data and store processed data
     else:
         print('Dataset needs to be processed first. This can take some time.')
-        #alphabet = add_modifications_to_alphabet(alphabet)
         dataset = ChargeStateDataset(
             **config['data'],
             **config['shared_of_data_n_training'],
@@ -96,10 +94,11 @@ def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
         scheduler: scheduler to save
         epoch: current epoch number
     """
+    model_to_save = model.module if hasattr(model, "module") else model # added for parallelization
     torch.save(
         {
             "epoch": epoch,
-            "model_state": model.state_dict(),
+            "model_state": model_to_save.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict() if scheduler else None,
             "torch_rng": torch.get_rng_state(),
@@ -537,7 +536,7 @@ def validate_one_epoch(
         Ayla Schröder
     """
     model.eval()
-    val_loss_sum = 0.0
+    val_loss_sum = torch.tensor(0.0).to(device=device)
     eval_metrics_per_batch = {}
 
     if training_kwargs["metric_list"] is not None:
@@ -579,7 +578,7 @@ def validate_one_epoch(
                 return_trimmed=return_trimmed,
                 sample_sequences=val_seq,
             )
-            val_loss_sum += val_loss.item()
+            val_loss_sum += val_loss
 
             if trimmed is not None:
                 # add batch nr
@@ -598,7 +597,7 @@ def validate_one_epoch(
                 predicted_label=pred_cs,
                 actual_label=actual_cs, 
                 global_eval_metrics=eval_metrics_per_batch,
-                nr_of_charge_states=7,
+                nr_of_charge_states=6,
                 device=device,
             )
 
