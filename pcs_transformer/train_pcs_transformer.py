@@ -20,10 +20,13 @@ import torch
 import torch.optim as optim
 import wandb
 import yaml
+import pickle
+import re
+from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 from tqdm.auto import tqdm
 
-from pcs_transformer import PrecursorChargeStateTransformerEncoder
-from pcs_transformer.utils import (
+from model import PrecursorChargeStateTransformerEncoder
+from utils import (
     EarlyStopper,
     compute_epoch_metrics,
     get_data,
@@ -67,15 +70,16 @@ def train_val_pipeline(hyperparameters):
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
             **config.shared_of_data_n_model,
-        )
-        pcs_transformer_encoder.to(device)  # send the model to device
+        ).to(device)
+        #sd = torch.load('/cmnfs/proj/CSD_pred/seitz_ptm_integration/base_model_state_dict.pt', weights_only=False)
+        #pcs_transformer_encoder.load_state_dict(sd)  # send the model to device
 
         # create model summary table & model graph (needs example data)
-        model_summary_n_graph(
-            pcs_transformer_encoder,
-            tmp_input_data,
-            config.general["output_dir"],
-        )
+        #model_summary_n_graph(
+            #pcs_transformer_encoder,
+            #tmp_input_data,
+            #config.general["output_dir"],
+        #)
 
         # initialize loss criterion (either of choice or default per model flavour)
         if config.loss["loss_percentile_excl_from_mean"] is not None:
