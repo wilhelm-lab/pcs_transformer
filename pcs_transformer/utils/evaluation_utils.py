@@ -373,6 +373,7 @@ def global_multiclass_classification_eval_metrices(
     actual_label: torch.Tensor,
     global_eval_metrics: dict,
     nr_of_charge_states=6,
+    device=None,
 ) -> dict:
     """global confusion matrix scores for Multiclass classification - to be used for dominant CS prediction
 
@@ -391,9 +392,11 @@ def global_multiclass_classification_eval_metrices(
     Author:
         Ayla Schröder
     """
+    predicted_label = predicted_label - 1.0
+    actual_label = actual_label - 1.0
 
     if "confusion_matrix" in global_eval_metrics.keys():
-        confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states)
+        confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["confusion_matrix"] = confusion_matrix(
             predicted_label, actual_label
         )
@@ -402,27 +405,27 @@ def global_multiclass_classification_eval_metrices(
         # plt.close()
 
     if "accuracy" in global_eval_metrics.keys():
-        accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states)
+        accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["accuracy"] += accuracy(predicted_label, actual_label)
 
     if "precision" in global_eval_metrics.keys():
-        precision = MulticlassPrecision(num_classes=nr_of_charge_states)
+        precision = MulticlassPrecision(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["precision"] += precision(predicted_label, actual_label)
 
     if "recall" in global_eval_metrics.keys():
-        recall = MulticlassRecall(num_classes=nr_of_charge_states)
+        recall = MulticlassRecall(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["recall"] += recall(predicted_label, actual_label)
 
     if "specificity" in global_eval_metrics.keys():
-        specificity = MulticlassSpecificity(num_classes=nr_of_charge_states)
+        specificity = MulticlassSpecificity(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["specificity"] += specificity(predicted_label, actual_label)
 
     if "f1" in global_eval_metrics.keys():
-        f1 = MulticlassF1Score(num_classes=nr_of_charge_states)
+        f1 = MulticlassF1Score(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["f1"] += f1(predicted_label, actual_label)
 
     if "mcc" in global_eval_metrics.keys():
-        mcc = MulticlassMatthewsCorrCoef(num_classes=nr_of_charge_states)
+        mcc = MulticlassMatthewsCorrCoef(num_classes=nr_of_charge_states).to(device=device)
         global_eval_metrics["mcc"] = mcc(predicted_label, actual_label)
 
     return global_eval_metrics
