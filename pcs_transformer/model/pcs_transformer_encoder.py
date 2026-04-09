@@ -89,7 +89,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         Author: Ayla Schröder
         """
 
-        super(PrecursorChargeStateTransformerEncoder, self).__init__()
+        super().__init__()
 
         self.embedding_output_dim = embedding_output_dim
         self.max_seq_len = max_seq_len
@@ -271,15 +271,18 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
     def forward(
         self,
         inputs: dict,
-        list_of_scalar_meta_tensors: Iterable = None,
-        list_of_categorical_meta_tensors: Iterable = None,
+        list_of_scalar_meta_tensors: Iterable | None = None,
+        list_of_categorical_meta_tensors: Iterable | None = None,
+        provided_cat_meta_embedding: dict | None = None,
     ) -> torch.Tensor:
         """Forward pass of the model.
 
         Args:
-            src (torch.Tensor): input sequence of shape (batch_size, seq_length)
+            inputs (dict): {sequence_column: inputs of shape (batch_size, seq_length), 'mod_loss': mod_loss tensor, 'mod_gain': mod_gain tensor}
             list_of_scalar_meta_tensors (Iterable, optional): list of scalar metadata tensors. Defaults to None (no scalar metadata available).
             list_of_categorical_meta_tensors (Iterable, optional): list of categorical metadata tensors. Defaults to None (no categorical metadata available).
+            provided_cat_meta_embedding (dict, optional): instead of the categorical metadata values, a dict with the following schema can be provided:
+                {position of this metadata in list_of_categorical_meta_tensors : torch.Tensor with the metadata embeddings of shape (batch_size, meta_embedding_dim)}
 
         Returns:
             torch.Tensor (csd_prediction): charge state distribution prediction vector of shape (batch_size, nr_of_charge_states)
@@ -327,13 +330,21 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             if self.categorical_meta_feat_nr_cat is not None:
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
                 # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number of categories as values
-                categorical_meta_embeddings = [
-                    meta_layer(metadata_vect)
-                    for meta_layer, metadata_vect in zip(
+                categorical_meta_embeddings = []
+                for idx, (meta_layer, metadata_vect) in enumerate(
+                    zip(
                         self.metadata_categorical_embedding_layers,
                         list_of_categorical_meta_tensors,
                     )
-                ]
+                ):
+                    if (provided_cat_meta_embedding is not None) and (
+                        idx in provided_cat_meta_embedding.keys()
+                    ):
+                        categorical_meta_embeddings.append(
+                            provided_cat_meta_embedding[idx]
+                        )
+                    else:
+                        categorical_meta_embeddings.append(meta_layer(metadata_vect))
 
             else:
                 categorical_meta_embeddings = []
