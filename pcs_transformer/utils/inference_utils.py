@@ -24,7 +24,7 @@ def model_inference(
     meta_feature_names: Iterable,
     dataset_columns_to_keep: Iterable,
     metric_list: Iterable = None,
-) -> dict:
+) -> torch.Tensor | dict:
     """Model inference on e.g. test or validation set and reporting of results.
 
     Args:
@@ -38,7 +38,9 @@ def model_inference(
         metric_list (Iterable, optional): list of evaluation metrics to apply. Defaults to None.
 
     Returns:
-        joined_eval_metrics_per_seq (dict): predictions, labels, losses and evaluation metrics for each seq of the test set.
+        raw predictions of the PCS Transformer if dataset_columns_to_keep contains 'dominant_cs' (used for 
+        inference on holdout sets), else joined_eval_metrics_per_seq (dict): predictions, labels, losses, 
+        and evaluation metrics for each seq of the test set.
 
     Author: Ayla Schröder
     """
@@ -64,8 +66,6 @@ def model_inference(
     with torch.no_grad():  # No need to compute gradients during inference
         for b_nr, batch in enumerate(hugg_dataset.tensor_test_data):
             seq = batch[seq_column]
-            label = batch[label_column]
-            label_vectors.append(label)
             # prepare the data for the CUDA optimized model
             seq, label = seq.to(device, dtype=torch.long), label.to(
                 device, dtype=torch.float32
@@ -78,6 +78,31 @@ def model_inference(
                 categorical_metadata_tensors,
             ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
+            # inference of dominant charge state on holdout set using calibration
+            if "dominant_cs" in dataset_columns_to_keep:
+                mod_loss = batch["mod_loss"].to(device, dtype=torch.float32)
+                mod_gain = batch["mod_gain"].to(device, dtype=torch.float32)
+                # mean RID embedding is provided, need to access only current batch
+                id_embed_curr_batch = rid_embed_whole[
+                    b_nr * batch_size : (b_nr + 1) * batch_size
+                ]
+
+                charge_prediction = pcs_transformer_encoder(
+                    inputs={seq_column: seq,
+                            'mod_loss': mod_loss,
+                            'mod_gain': mod_gain},
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                    provided_cat_meta_embedding={
+                        1: torch.tensor(id_embed_curr_batch).to(
+                            device, dtype=torch.float32
+                        )  # the index of 1 assumes RID is used in combi with & after PID
+                    },
+                )
+                return charge_prediction
+
+            label = batch[label_column]
+            label_vectors.append(label)
             if "mean_RID_embedding" in dataset_columns_to_keep:
                 # mean RID embedding is provided, need to access only current batch
                 id_embed_curr_batch = rid_embed_whole[
@@ -85,7 +110,7 @@ def model_inference(
                 ]
 
                 charge_prediction = pcs_transformer_encoder(
-                    src=seq,
+                    inputs={seq_column: seq},
                     list_of_scalar_meta_tensors=scalar_metadata_tensors,
                     list_of_categorical_meta_tensors=categorical_metadata_tensors,
                     provided_cat_meta_embedding={
@@ -101,7 +126,7 @@ def model_inference(
                 ]
 
                 charge_prediction = pcs_transformer_encoder(
-                    src=seq,
+                    inputs={seq_column: seq},
                     list_of_scalar_meta_tensors=scalar_metadata_tensors,
                     list_of_categorical_meta_tensors=categorical_metadata_tensors,
                     provided_cat_meta_embedding={
@@ -112,7 +137,7 @@ def model_inference(
                 )
             else:
                 charge_prediction = pcs_transformer_encoder(
-                    src=seq,
+                    inputs={seq_column: seq},
                     list_of_scalar_meta_tensors=scalar_metadata_tensors,
                     list_of_categorical_meta_tensors=categorical_metadata_tensors,
                 )
