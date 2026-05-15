@@ -46,21 +46,21 @@ def load_data(config: dict) -> ChargeStateDataset:
     # third part: batch size
     # additional: _preprocessed
     # example: train-val_repo_pt_incl_ptm_incl_nontryptic_much_augm_26624_preprocessed
-    if "data_source" in config['data'].keys():
+    if "data_source" in config["data"].keys():
         splits = "train"
-        if "val_data_source" in config['data'].keys():
+        if "val_data_source" in config["data"].keys():
             splits = f"{splits}-val"
         else:
             splits = f"{splits}-val{config['data']['val_ratio']}"
-        if "test_data_source" in config['data'].keys():
+        if "test_data_source" in config["data"].keys():
                 splits = f"{splits}-test"
-        dataset_name_split = re.split("/", config['data']['data_source'])
+        dataset_name_split = re.split("/", config["data"]["data_source"])
         dataset_name = re.sub("train", "", dataset_name_split[-1])
         dataset_name = re.sub(".parquet", "", dataset_name)
-        dataset_name = dataset_name[1:] if dataset_name.startswith('_') else dataset_name
+        dataset_name = dataset_name[1:] if dataset_name.startswith("_") else dataset_name
         name = f"{splits}_{dataset_name}_{config['data']['batch_size']}_preprocessed"
-    elif "test_data_source" in config['data'].keys():
-        dataset_name = re.sub("test", "", config['data']['test_data_source'])
+    elif "test_data_source" in config["data"].keys():
+        dataset_name = re.sub("test", "", config["data"]["test_data_source"])
         name = f"test_{dataset_name}_{config['data']['batch_size']}_preprocessed"
     else:
         raise ValueError("No path to input data set in config file.")
@@ -68,22 +68,23 @@ def load_data(config: dict) -> ChargeStateDataset:
     # check if dataset already processed
     # if already processed, load preprocessed data
     if name in os.listdir(DATASET_DIR):
-        print('Dataset has already been processed. Loading from disk.')
+        print("Dataset has already been processed. Loading from disk.")
         dataset = load_processed_dataset(DATASET_DIR / name)
     # if not processed, load data and store processed data
     else:
-        print('Dataset needs to be processed first. This can take some time.')
+        print("Dataset needs to be processed first. This can take some time.")
         dataset = ChargeStateDataset(
-            **config['data'],
-            **config['shared_of_data_n_training'],
+            **config["data"],
+            **config["shared_of_data_n_training"],
             max_seq_len=config["shared_of_data_n_model"]["max_seq_len"],
             alphabet=ALPHABET_UNMOD,
         )
-        if config['load_data']["save"]:
+        if config["load_data"]["save"]:
             dataset.save_to_disk(DATASET_DIR / name)
-            print(f'Dataset was saved to disk ({DATASET_DIR}/{name}).')
+            print(f"Dataset was saved to disk ({DATASET_DIR}/{name}).")
 
     return dataset
+
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
     """save training checkpoint
@@ -457,19 +458,24 @@ def train_one_epoch(
         scalar_meta, cat_meta = metadata_tensor_collector(
             batch, data_column_kwargs["model_features"], device
         )
-
-        # TODO add argument data_column_kwargs for those too
-        atom_loss = batch["mod_loss"].to(
-            device, dtype=torch.float32
-        )
-        atom_gain = batch["mod_gain"].to(
-            device, dtype=torch.float32
-        )
+        
+        if "mod_loss" in batch and "mod_gain" in batch:
+            atom_loss = batch["mod_loss"].to(
+                device, dtype=torch.float32
+            )
+            atom_gain = batch["mod_gain"].to(
+                device, dtype=torch.float32
+            )
+            inputs = {data_column_kwargs["sequence_column"]: train_seq, 
+                    "mod_loss": atom_loss, 
+                    "mod_gain": atom_gain}
+        else:
+            inputs = {data_column_kwargs["sequence_column"]: train_seq}
 
         optimizer.zero_grad()
 
         prediction = model(
-            inputs={data_column_kwargs["sequence_column"]: train_seq, 'mod_loss': atom_loss, 'mod_gain': atom_gain},
+            inputs=inputs,
             list_of_scalar_meta_tensors=scalar_meta,
             list_of_categorical_meta_tensors=cat_meta,
         )
@@ -539,7 +545,7 @@ def validate_one_epoch(
     val_loss_sum = torch.tensor(0.0).to(device=device)
     eval_metrics_per_batch = {}
 
-    if training_kwargs["metric_list"] is not None:
+    if training_kwargs is not None and training_kwargs["metric_list"] is not None:
         for met in training_kwargs["metric_list"]:
             eval_metrics_per_batch[met] = 0.0
 
@@ -556,15 +562,21 @@ def validate_one_epoch(
                 val_batch, data_column_kwargs["model_features"], device
             )
 
-            atom_loss = val_batch["mod_loss"].to(
-                device, dtype=torch.float32
-            )
-            atom_gain = val_batch["mod_gain"].to(
-                device, dtype=torch.float32
-            )
+            if "mod_loss" in val_batch and "mod_gain" in val_batch:
+                atom_loss = val_batch["mod_loss"].to(
+                    device, dtype=torch.float32
+                )
+                atom_gain = val_batch["mod_gain"].to(
+                    device, dtype=torch.float32
+                )
+                inputs = {data_column_kwargs["sequence_column"]: val_seq, 
+                        "mod_loss": atom_loss, 
+                        "mod_gain": atom_gain}
+            else:
+                inputs = {data_column_kwargs["sequence_column"]: val_seq}
 
             val_prediction = model(
-                inputs={data_column_kwargs["sequence_column"]: val_seq, 'mod_loss': atom_loss, 'mod_gain': atom_gain},
+                inputs=inputs,
                 list_of_scalar_meta_tensors=scalar_meta,
                 list_of_categorical_meta_tensors=cat_meta,
             )
@@ -584,31 +596,33 @@ def validate_one_epoch(
                 # add batch nr
                 trimmed["batch_nr"] = b_nr
 
-            # TODO get predicted cs as single column
-            predicted_dom = [int(torch.argmax(pred) + 1) for pred in val_prediction]
-            dom_label = [int(torch.argmax(label) + 1) for label in val_batch['dominant_cs_vector']]
-            # prepare inputs for Multiclass classification metrics
-            actual_cs = torch.tensor(dom_label).to(device=device)  # true charge states
-            pred_cs = torch.tensor(predicted_dom).to(device=device)        # predicted charge states
 
-            # compute global classification metrics & add to metrics dict
-            eval_metrics_per_batch = global_multiclass_classification_eval_metrices(
-                outpath='', # OUTDIR / f"confusion_matrices/{model_name}{orig_dataset_name}{best_pxd_id}_confusion_matrix",
-                predicted_label=pred_cs,
-                actual_label=actual_cs, 
-                global_eval_metrics=eval_metrics_per_batch,
-                nr_of_charge_states=6,
-                device=device,
-            )
+            # dominant charge state
+            if training_kwargs is None:
+                predicted_dom = [int(torch.argmax(pred) + 1) for pred in val_prediction]
+                dom_label = [int(torch.argmax(label) + 1) for label in val_batch["dominant_cs_vector"]]
+                # prepare inputs for Multiclass classification metrics
+                actual_cs = torch.tensor(dom_label).to(device=device)  # true charge states
+                pred_cs = torch.tensor(predicted_dom).to(device=device)        # predicted charge states
 
+                # compute global classification metrics & add to metrics dict
+                eval_metrics_per_batch = global_multiclass_classification_eval_metrices(
+                    outpath="", # OUTDIR / f"confusion_matrices/{model_name}{orig_dataset_name}{best_pxd_id}_confusion_matrix",
+                    predicted_label=pred_cs,
+                    actual_label=actual_cs, 
+                    global_eval_metrics=eval_metrics_per_batch,
+                    nr_of_charge_states=6,
+                    device=device,
+                )
             # relative charge state
-            '''if training_kwargs["metric_list"] is not None:
+            elif training_kwargs["metric_list"] is not None:
                 eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
                     predicted_label=val_prediction,
                     actual_label=val_label,
                     eval_metrics_mean_across_seq=eval_metrics_per_batch,
                     device=device,
-                )'''
+                )
+
 
     return val_loss_sum, eval_metrics_per_batch, trimmed
 
