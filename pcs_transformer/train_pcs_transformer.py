@@ -75,6 +75,8 @@ def train_val_pipeline(hyperparameters):
         #pcs_transformer_encoder.load_state_dict(sd)  # send the model to device
 
         # create model summary table & model graph (needs example data)
+        # does not work because dimension change from one output to next input
+        # due to the concatenation with the encoded PTMs
         #model_summary_n_graph(
             #pcs_transformer_encoder,
             #tmp_input_data,
