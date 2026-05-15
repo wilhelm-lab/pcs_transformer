@@ -58,8 +58,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
         sigmoid_final_activation: bool = False,
-        sequence_key: str = "modified_sequence", # added from Prosit -> TODO add documentation
-        use_ptms_for_prediction: bool = True, # added from Prosit -> TODO add documentation
+        sequence_key: str = "modified_sequence", # added from Prosit
+        use_ptms_for_prediction: bool = True, # added from Prosit
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -80,6 +80,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             categorical_meta_feat_nr_cat (Iterable, optional): List of integers, indicating the number of categories for each categorical metadata feature. Defaults to None.
             metadata_embedding_dim (int, optional): Dimension of the metadata embedding. Defaults to 8.
             meta_integration_way (str, optional): way to integrate metadata, either by concatenating it to the end of the sequence along the embedding dimension or by multiplying it. Defaults to "pre_transf_concat". Alternative value is "pre_transf_mult".
+            sequence_key (str, optional): name in the input dict for forward method that stores the encoded sequences
+            use_ptms_for_prediction (bool, optional): include or exclude PTMs in prediction
 
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
@@ -302,9 +304,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             )
 
             if self.ptm_input_encoder and len(ptm_ac_features) > 0:
-                #logger.debug("PTM features: ")
-                #for f in ptm_ac_features:
-                    #logger.debug(f.shape)
                 encoded_ptm = self.ptm_input_encoder(ptm_ac_features)
             elif self.use_ptms_for_prediction:
                 warnings.warn(
@@ -315,12 +314,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         x = self.encoder_embedding(peptides_in)
 
         # encoding of PTMs and concatenation with encoded sequences
-        # output shape: (batch_size, seq_length, embedding_output_dim * 2) -> TODO check that really batch_size
+        # output shape: (batch_size, seq_length, embedding_output_dim * 2)
         if self.ptm_aa_fusion and encoded_ptm is not None:
-            #print("before ptm fusion: %s", x.shape)
-            #print("before ptm fusion enc ptm: %s", encoded_ptm.shape)
             x = self.ptm_aa_fusion([x, encoded_ptm])
-            #print("concatenated after fusion: %s", x.shape)
         
         x = self.positional_encoding(x)
 

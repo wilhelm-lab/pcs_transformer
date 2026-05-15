@@ -3,6 +3,7 @@
 Author: Ayla Schröder
 """
 from pathlib import Path
+import matplotlib.pyplot as plt
 
 import numpy as np
 import torch
@@ -37,6 +38,8 @@ from .custom_losses import (
     SoftCrossEntropyLoss,
     WassersteinLoss,
 )
+
+from codebase.plotting.plotting_utils import save_fig
 
 
 class EuclideanSimilarity(nn.Module):
@@ -392,6 +395,8 @@ def global_multiclass_classification_eval_metrices(
     Author:
         Ayla Schröder
     """
+    # rescale labels from 1 to nr_of_charge_states to 0 to (nr_of_charge_states - 1) because
+    # MCC calculation always starts at 0
     predicted_label = predicted_label - 1.0
     actual_label = actual_label - 1.0
 
@@ -400,9 +405,9 @@ def global_multiclass_classification_eval_metrices(
         global_eval_metrics["confusion_matrix"] = confusion_matrix(
             predicted_label, actual_label
         )
-        # confusion_matrix.plot()
-        # save_fig(outpath)
-        # plt.close()
+        confusion_matrix.plot()
+        save_fig(outpath)
+        plt.close()
 
     if "accuracy" in global_eval_metrics.keys():
         accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states).to(device=device)
