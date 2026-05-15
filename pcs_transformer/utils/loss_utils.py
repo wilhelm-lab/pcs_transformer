@@ -96,7 +96,7 @@ def calc_loss(
     max_weight: float = 4.0,
     return_trimmed: bool = False,
     sample_sequences: torch.Tensor | None = None,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, dict]:
     """
     Calculate loss with optional percentile trimming and optional multimodality weighting.
 
@@ -174,6 +174,6 @@ def calc_loss(
 
     # no weighting
     final_loss = (
-        loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
+        loss.mean() if ((loss.ndim > 0) and ((criterion.reduction == "mean") or (loss_percentile_excl_from_mean is not None))) else loss
     )
     return final_loss, trimmed
