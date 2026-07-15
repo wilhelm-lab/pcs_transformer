@@ -250,61 +250,61 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
         x = self.positional_encoding(self.encoder_embedding(src))
 
-        if provided_dense_metadata is None:
-            # "early" metadata integration before transformer encoder
-            if self.total_metadata_features > 0:
-                # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
-                if self.categorical_meta_feat_nr_cat is not None:
-                    # since every categorical feature has a specific number of categories, the ORDER MATTERS
-                    # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number of categories as values
-                    categorical_meta_embeddings = []
-                    for idx, (meta_layer, metadata_vect) in enumerate(
-                        zip(
-                            self.metadata_categorical_embedding_layers,
-                            list_of_categorical_meta_tensors,
-                        )
+        # "early" metadata integration before transformer encoder
+        if provided_dense_metadata is not None:
+            # gradient descent / calibration directly on the fused metadata representation
+            # (the input to combined_metadata_activation), bypassing the categorical/scalar embeddings
+            meta_l1 = provided_dense_metadata
+        elif self.total_metadata_features > 0:
+            # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
+            if self.categorical_meta_feat_nr_cat is not None:
+                # since every categorical feature has a specific number of categories, the ORDER MATTERS
+                # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number of categories as values
+                categorical_meta_embeddings = []
+                for idx, (meta_layer, metadata_vect) in enumerate(
+                    zip(
+                        self.metadata_categorical_embedding_layers,
+                        list_of_categorical_meta_tensors,
+                    )
+                ):
+                    if (provided_cat_meta_embedding is not None) and (
+                        idx in provided_cat_meta_embedding.keys()
                     ):
-                        if (provided_cat_meta_embedding is not None) and (
-                            idx in provided_cat_meta_embedding.keys()
-                        ):
-                            categorical_meta_embeddings.append(
-                                provided_cat_meta_embedding[idx]
-                            )
-                        else:
-                            categorical_meta_embeddings.append(
-                                meta_layer(metadata_vect)
-                            )
-
-                else:
-                    categorical_meta_embeddings = []
-
-                if self.scalar_meta_features_count > 0:
-                    scalar_meta_embeddings = [
-                        meta_layer(
-                            metadata_vect.unsqueeze(1)
-                        )  # needs a tensor of shape (batch_size, n_float)
-                        for meta_layer, metadata_vect in zip(
-                            self.metadata_scalar_sinusoidal_encoding_layers,
-                            list_of_scalar_meta_tensors,
+                        categorical_meta_embeddings.append(
+                            provided_cat_meta_embedding[idx]
                         )
-                    ]
-                else:
-                    scalar_meta_embeddings = []
-
-                # combine both types of embedding in 1 list
-                all_meta_embeddings = (
-                    categorical_meta_embeddings + scalar_meta_embeddings
-                )
-                # concatenate all the metadata features along the embedding dimension
-                meta_concat = torch.cat(all_meta_embeddings, dim=-1)
-
-                # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding_size)
-                # this lets the model learn how to use the metadata features & prevents overfitting
-                meta_l1 = self.combined_metadata_linear1(meta_concat)
+                    else:
+                        categorical_meta_embeddings.append(meta_layer(metadata_vect))
 
             else:
-                meta_l1 = provided_dense_metadata
+                categorical_meta_embeddings = []
 
+            if self.scalar_meta_features_count > 0:
+                scalar_meta_embeddings = [
+                    meta_layer(
+                        metadata_vect.unsqueeze(1)
+                    )  # needs a tensor of shape (batch_size, n_float)
+                    for meta_layer, metadata_vect in zip(
+                        self.metadata_scalar_sinusoidal_encoding_layers,
+                        list_of_scalar_meta_tensors,
+                    )
+                ]
+            else:
+                scalar_meta_embeddings = []
+
+            # combine both types of embedding in 1 list
+            all_meta_embeddings = categorical_meta_embeddings + scalar_meta_embeddings
+            # concatenate all the metadata features along the embedding dimension
+            meta_concat = torch.cat(all_meta_embeddings, dim=-1)
+
+            # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding_size)
+            # this lets the model learn how to use the metadata features & prevents overfitting
+            meta_l1 = self.combined_metadata_linear1(meta_concat)
+
+        else:
+            meta_l1 = None
+
+        if meta_l1 is not None:
             meta_activation = self.combined_metadata_activation(meta_l1)
             meta_l2 = self.combined_metadata_linear2(meta_activation)
             # unsqueeze to make it 3D: (batch_size, 1, embedding_size)

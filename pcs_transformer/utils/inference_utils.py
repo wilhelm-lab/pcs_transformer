@@ -150,8 +150,13 @@ def model_inference(
                 )
 
             else:
+                # best_dense_meta is a single fused metadata representation (shape: (metadata_embedding_dim,))
+                # shared by the whole dataset - broadcast it to the current batch size
                 charge_prediction = pcs_transformer_encoder(
-                    src=seq, provided_dense_metadata=best_dense_meta
+                    src=seq,
+                    provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(
+                        batch_size, -1
+                    ),
                 )
 
             logits_predictions_vector.append(charge_prediction)
