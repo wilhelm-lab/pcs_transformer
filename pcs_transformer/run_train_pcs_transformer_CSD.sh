@@ -67,7 +67,7 @@ data:
     batch_size: 2048      # to be divisible with att. head number  <- there is an interplay between batch size & learning rate, bigger batches require larger learning rates
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
     dataset_type: "pt"
-    dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence']  # to be able to map tables back to each other
+    dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence', 'dominant_cs']  # to be able to map tables back to each other
 model:
     embedding_output_dim: 64
     num_heads: 16                   # each attention head tends to a diff. part of the input (thus embedding dimensions & batch size must be divisible by num_heads)
