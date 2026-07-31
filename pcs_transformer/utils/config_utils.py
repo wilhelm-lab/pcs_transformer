@@ -8,6 +8,20 @@ from pathlib import Path
 import yaml
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 
+# config_updated.yaml (dumped via yaml.dump() after a training run) round-trips a few Python
+# objects - e.g. optimizer.betas as a tuple, general.script_path as a pathlib.Path - using
+# PyYAML's !!python/... tags, which yaml.safe_load() refuses to construct by default. Rather than
+# switching to the unsafe/full loader (arbitrary object construction), register constructors for
+# just these two known, harmless tags so yaml.safe_load() can keep being used everywhere else.
+yaml.SafeLoader.add_constructor(
+    "tag:yaml.org,2002:python/tuple",
+    lambda loader, node: tuple(loader.construct_sequence(node)),
+)
+yaml.SafeLoader.add_constructor(
+    "tag:yaml.org,2002:python/object/apply:pathlib.PosixPath",
+    lambda loader, node: Path(*loader.construct_sequence(node)),
+)
+
 
 def load_n_parse_config(config_path: str) -> dict:
     """Load and parse a yaml config file.
@@ -30,6 +44,18 @@ def load_n_parse_config(config_path: str) -> dict:
     # this is added for later tracking & reconstruction purposes
     if not "script_path" in config["general"]:
         config["general"]["script_path"] = Path(__file__)
+
+    # backwards compatibility: configs from before the shared_of_data_n_training split
+    # kept sequence_column / label_column / model_features directly under "data" instead.
+    # .pop() (not copy) so "data" and "shared_of_data_n_training" never both define the same
+    # key - get_data() unpacks both of them into ChargeStateDataset(**config.data,
+    # **config.shared_of_data_n_training, ...), which would TypeError on a duplicate key.
+    if "shared_of_data_n_training" not in config:
+        config["shared_of_data_n_training"] = {
+            "sequence_column": config["data"].pop("sequence_column", None),
+            "label_column": config["data"].pop("label_column", None),
+            "model_features": config["data"].pop("model_features", None),
+        }
 
     # adjust & update / typecast config parameters
     if config["shared_of_data_n_training"]["model_features"] == "None":
@@ -58,7 +84,7 @@ def load_n_parse_config(config_path: str) -> dict:
         config["shared_of_data_n_model"][
             "alphabet"
         ] = ALPHABET_NAIVE_MODS  # the dlomix constant
-    elif vocab_param.isinstance(dict):
+    elif isinstance(vocab_param, dict):
         # self-defined alphabet provided --> dict can stay as it is, but print to make sure user knows
         print(f"self-defined alphabet provided: {vocab_param}")
     else:
@@ -71,17 +97,64 @@ def load_n_parse_config(config_path: str) -> dict:
     if config["training"]["metric_list"] == "None":
         config["training"]["metric_list"] = None
 
-    if (
-        "normalization" in config["loss"]["loss_params"]
-        and config["loss"]["loss_params"]["normalization"] == "None"
-    ):
-        config["loss"]["loss_params"]["normalization"] = None
+    # older configs (e.g. before per-loss-method params were introduced) have no top-level
+    # "loss" section at all
+    if "loss" in config:
+        if (
+            "normalization" in config["loss"]["loss_params"]
+            and config["loss"]["loss_params"]["normalization"] == "None"
+        ):
+            config["loss"]["loss_params"]["normalization"] = None
 
-    if config["loss"]["loss_percentile_excl_from_mean"] == "None":
-        config["loss"]["loss_percentile_excl_from_mean"] = None
-    else:
-        config["loss"]["loss_percentile_excl_from_mean"] = float(
-            config["loss"]["loss_percentile_excl_from_mean"]
-        )
+        if config["loss"]["loss_percentile_excl_from_mean"] == "None":
+            config["loss"]["loss_percentile_excl_from_mean"] = None
+        else:
+            config["loss"]["loss_percentile_excl_from_mean"] = float(
+                config["loss"]["loss_percentile_excl_from_mean"]
+            )
 
     return config
+
+
+def model_kwargs_from_config(config: dict) -> dict:
+    """Build kwargs for PrecursorChargeStateTransformerEncoder(**...) from a parsed config.
+
+    Args:
+        config (dict): config as returned by load_n_parse_config.
+    Returns:
+        dict: kwargs ready to unpack into PrecursorChargeStateTransformerEncoder.
+
+    Author: Ayla Schröder
+    """
+    return {
+        **config["model"],
+        "max_seq_len": config["shared_of_data_n_model"]["max_seq_len"],
+        "alphabet": config["shared_of_data_n_model"]["alphabet"],
+    }
+
+
+def dataset_kwargs_from_config(config: dict) -> dict:
+    """Build kwargs for ChargeStateDataset(**...) from a parsed config.
+
+    Excludes call-specific args (test_data_source, dataset_columns_to_keep, and any batch_size
+    override) which callers supply separately.
+
+    Args:
+        config (dict): config as returned by load_n_parse_config.
+    Returns:
+        dict: kwargs ready to unpack into ChargeStateDataset, alongside test_data_source /
+            dataset_columns_to_keep.
+
+    Author: Ayla Schröder
+    """
+    return {
+        "sequence_column": config["shared_of_data_n_training"]["sequence_column"],
+        "label_column": config["shared_of_data_n_training"]["label_column"],
+        "model_features": config["shared_of_data_n_training"]["model_features"],
+        "max_seq_len": config["shared_of_data_n_model"]["max_seq_len"],
+        "alphabet": config["shared_of_data_n_model"]["alphabet"],
+        "encoding_scheme": config["data"]["encoding_scheme"],
+        "dataset_type": config["data"]["dataset_type"],
+        "data_format": config["data"]["data_format"],
+        "batch_size": config["data"]["batch_size"],
+    }
