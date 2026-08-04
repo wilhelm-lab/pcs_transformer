@@ -24,6 +24,7 @@ def model_inference(
     meta_feature_names: Iterable,
     dataset_columns_to_keep: Iterable,
     metric_list: Iterable = None,
+    best_dense_meta: torch.Tensor | None = None,
 ) -> dict:
     """Model inference on e.g. test or validation set and reporting of results.
 
@@ -77,75 +78,86 @@ def model_inference(
             )
             batch_size = seq.shape[0]
 
-            # extract the metadata tensors from batch via names in metadata_col_list
-            (
-                scalar_metadata_tensors,
-                categorical_metadata_tensors,
-            ) = metadata_tensor_collector(batch, meta_feature_names, device)
+            if best_dense_meta is None:
+                # extract the metadata tensors from batch via names in metadata_col_list
+                (
+                    scalar_metadata_tensors,
+                    categorical_metadata_tensors,
+                ) = metadata_tensor_collector(batch, meta_feature_names, device)
 
-            meta_embeddings_dict = {}
-            if "mean_RID_embedding" in dataset_columns_to_keep:
-                # mean RID embedding is provided, need to access only current batch
-                id_embed_curr_batch = rid_embed_whole[
-                    b_nr * batch_size : (b_nr + 1) * batch_size
-                ]
-                meta_embeddings_dict[1] = torch.tensor(id_embed_curr_batch).to(
-                    device, dtype=torch.float32
-                )  # the index of 1 assumes RID is used in combi with & after PID
-            elif "best_RID_embedding" in dataset_columns_to_keep:
-                if "best_PID_embedding" not in dataset_columns_to_keep:
-                    # best RID embedding is provided ALONE, need to access only current batch
-                    id_embed_curr_batch = rid_embed_whole[
-                        b_nr * batch_size : (b_nr + 1) * batch_size
-                    ]
-                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                        device, dtype=torch.float32
-                    )  # the index of 0 assumes RID is used alone
-                else:
-                    # also best PID embedding provided
-                    # best RID embedding is provided, need to access only current batch
+                meta_embeddings_dict = {}
+                if "mean_RID_embedding" in dataset_columns_to_keep:
+                    # mean RID embedding is provided, need to access only current batch
                     id_embed_curr_batch = rid_embed_whole[
                         b_nr * batch_size : (b_nr + 1) * batch_size
                     ]
                     meta_embeddings_dict[1] = torch.tensor(id_embed_curr_batch).to(
                         device, dtype=torch.float32
                     )  # the index of 1 assumes RID is used in combi with & after PID
-                    # also best PID embedding provided, need to access only current batch
-                    id_embed_curr_batch2 = pid_embed_whole[
+                elif "best_RID_embedding" in dataset_columns_to_keep:
+                    if "best_PID_embedding" not in dataset_columns_to_keep:
+                        # best RID embedding is provided ALONE, need to access only current batch
+                        id_embed_curr_batch = rid_embed_whole[
+                            b_nr * batch_size : (b_nr + 1) * batch_size
+                        ]
+                        meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
+                            device, dtype=torch.float32
+                        )  # the index of 0 assumes RID is used alone
+                    else:
+                        # also best PID embedding provided
+                        # best RID embedding is provided, need to access only current batch
+                        id_embed_curr_batch = rid_embed_whole[
+                            b_nr * batch_size : (b_nr + 1) * batch_size
+                        ]
+                        meta_embeddings_dict[1] = torch.tensor(id_embed_curr_batch).to(
+                            device, dtype=torch.float32
+                        )  # the index of 1 assumes RID is used in combi with & after PID
+                        # also best PID embedding provided, need to access only current batch
+                        id_embed_curr_batch2 = pid_embed_whole[
+                            b_nr * batch_size : (b_nr + 1) * batch_size
+                        ]
+                        meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch2).to(
+                            device, dtype=torch.float32
+                        )
+
+                if "mean_PID_embedding" in dataset_columns_to_keep:
+                    # mean PID embedding is provided, need to access only current batch
+                    id_embed_curr_batch = pid_embed_whole[
                         b_nr * batch_size : (b_nr + 1) * batch_size
                     ]
-                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch2).to(
+                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
                         device, dtype=torch.float32
-                    )
+                    )  # the index of 0 assumes PID is used alone or in combi with & before RID
+                elif (
+                    "best_PID_embedding" in dataset_columns_to_keep
+                    and not "best_RID_embedding" in dataset_columns_to_keep
+                ):
+                    # best PID embedding is provided ALONE, need to access only current batch
+                    id_embed_curr_batch = pid_embed_whole[
+                        b_nr * batch_size : (b_nr + 1) * batch_size
+                    ]
+                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
+                        device, dtype=torch.float32
+                    )  # the index of 0 assumes PID is used alone
 
-            if "mean_PID_embedding" in dataset_columns_to_keep:
-                # mean PID embedding is provided, need to access only current batch
-                id_embed_curr_batch = pid_embed_whole[
-                    b_nr * batch_size : (b_nr + 1) * batch_size
-                ]
-                meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                    device, dtype=torch.float32
-                )  # the index of 0 assumes PID is used alone or in combi with & before RID
-            elif (
-                "best_PID_embedding" in dataset_columns_to_keep
-                and not "best_RID_embedding" in dataset_columns_to_keep
-            ):
-                # best PID embedding is provided ALONE, need to access only current batch
-                id_embed_curr_batch = pid_embed_whole[
-                    b_nr * batch_size : (b_nr + 1) * batch_size
-                ]
-                meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                    device, dtype=torch.float32
-                )  # the index of 0 assumes PID is used alone
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                    provided_cat_meta_embedding=meta_embeddings_dict
+                    if len(meta_embeddings_dict) > 0
+                    else None,
+                )
 
-            charge_prediction = pcs_transformer_encoder(
-                src=seq,
-                list_of_scalar_meta_tensors=scalar_metadata_tensors,
-                list_of_categorical_meta_tensors=categorical_metadata_tensors,
-                provided_cat_meta_embedding=meta_embeddings_dict
-                if len(meta_embeddings_dict) > 0
-                else None,
-            )
+            else:
+                # best_dense_meta is a single fused metadata representation (shape: (metadata_embedding_dim,))
+                # shared by the whole dataset - broadcast it to the current batch size
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(
+                        batch_size, -1
+                    ),
+                )
 
             logits_predictions_vector.append(charge_prediction)
             softmax_predictions_vector.append(

@@ -231,6 +231,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         list_of_scalar_meta_tensors: Iterable | None = None,
         list_of_categorical_meta_tensors: Iterable | None = None,
         provided_cat_meta_embedding: dict | None = None,
+        provided_dense_metadata: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Forward pass of the model.
 
@@ -250,7 +251,11 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         x = self.positional_encoding(self.encoder_embedding(src))
 
         # "early" metadata integration before transformer encoder
-        if self.total_metadata_features > 0:
+        if provided_dense_metadata is not None:
+            # gradient descent / calibration directly on the fused metadata representation
+            # (the input to combined_metadata_activation), bypassing the categorical/scalar embeddings
+            meta_l1 = provided_dense_metadata
+        elif self.total_metadata_features > 0:
             # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
             if self.categorical_meta_feat_nr_cat is not None:
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
@@ -295,6 +300,11 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding_size)
             # this lets the model learn how to use the metadata features & prevents overfitting
             meta_l1 = self.combined_metadata_linear1(meta_concat)
+
+        else:
+            meta_l1 = None
+
+        if meta_l1 is not None:
             meta_activation = self.combined_metadata_activation(meta_l1)
             meta_l2 = self.combined_metadata_linear2(meta_activation)
             # unsqueeze to make it 3D: (batch_size, 1, embedding_size)

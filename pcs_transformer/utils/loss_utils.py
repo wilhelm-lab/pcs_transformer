@@ -43,7 +43,7 @@ available_losses = {
     "wasserstein_root_cosine_loss": WassersteinRootCosineLoss,
     "crps_root_cosine_loss": CRPS_RootCosineLoss,
     "wasserstein_js_div_loss": Wasserstein_JSDivergenceLoss,
-    # TODO add more (custom) losses here
+    # add more (custom) losses here
 }
 
 
@@ -176,4 +176,7 @@ def calc_loss(
     final_loss = (
         loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
     )
+
+    # TODO fix the behaviour regarding returning of averaged or non-averaged loss!
+
     return final_loss, trimmed
