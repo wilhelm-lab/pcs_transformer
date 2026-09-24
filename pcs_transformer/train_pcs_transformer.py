@@ -113,7 +113,9 @@ def train_val_pipeline(hyperparameters):
                 loss_percentile_excl_from_mean=config.loss[
                     "loss_percentile_excl_from_mean"
                 ],
-                multimodal_weighting=config.loss["multimodal_weighting"],
+                # only relevant for the "relative" (CSD) model flavour; defaults to False
+                # (matching calc_loss()'s own default) so other flavours don't need to set it
+                multimodal_weighting=config.loss.get("multimodal_weighting", False),
                 scheduler=scheduler,
                 training_kwargs=config.training,
                 device=device,
@@ -148,7 +150,9 @@ def train_val_pipeline(hyperparameters):
                 loss_percentile_excl_from_mean=config.loss[
                     "loss_percentile_excl_from_mean"
                 ],
-                multimodal_weighting=config.loss["multimodal_weighting"],
+                # only relevant for the "relative" (CSD) model flavour; defaults to False
+                # (matching calc_loss()'s own default) so other flavours don't need to set it
+                multimodal_weighting=config.loss.get("multimodal_weighting", False),
                 training_kwargs=config.training,
                 device=device,
                 return_trimmed=config.loss["return_trimmed"],
