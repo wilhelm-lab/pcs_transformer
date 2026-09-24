@@ -287,7 +287,7 @@ def _infer_group(
     if config["model"]["model_flavour"] == "relative":
         # CSD case: label & prediction as vectors in probability space
         result["csd_vector"] = predictions[label_column].values
-        result["predicted_csd"] = predictions["predicted_vector_entmax15"].values
+        result["csd_prediction"] = predictions["predicted_vector_entmax15"].values
 
     return result
 
@@ -338,7 +338,7 @@ def run_inference(
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
             loss, PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, inference_pid,
             predicted_dom_cs (1-based). Additionally for CSD (flavour "relative"): csd_vector
-            (label) and predicted_csd (entmax15-normalized prediction, probability space).
+            (label) and csd_prediction (entmax15-normalized prediction, probability space).
             PXD_id & raw_file_int_categ are the original identifiers of the input data;
             inference_pid is the calibrated PXD_id_int_categ.
             "loss" is the loss function defined in the config (e.g. CRPS for CSD, cross entropy for
