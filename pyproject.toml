@@ -24,3 +24,10 @@ classifiers=[
 
 [tool.setuptools.dynamic]
 readme = {file = ["README.md"]}
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
