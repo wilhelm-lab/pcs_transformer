@@ -1,11 +1,11 @@
-from .calibration_utils import build_known_pid_map, pid_calibration, run_inference
+from .calibration_utils import build_known_pid_map, load_known_pid_map, pid_calibration
 from .config_utils import (
     dataset_kwargs_from_config,
     load_n_parse_config,
     model_kwargs_from_config,
 )
 from .evaluation_utils import *
-from .inference_utils import model_inference
+from .inference_utils import model_inference, run_inference
 from .loss_utils import calc_loss, initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding, load_model
 from .training_utils import *
@@ -38,4 +38,7 @@ __all__ = [
     "build_known_pid_map",
     "pid_calibration",
     "run_inference",
+    "load_known_pid_map",
+    "save_known_pids",
+    "evaluate_predictions_per_group",
 ]

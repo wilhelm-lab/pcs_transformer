@@ -8,13 +8,18 @@ from pathlib import Path
 from typing import Iterable, Tuple, Union
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.optim as optim
 from dlomix.data.charge_state import ChargeStateDataset
+from entmax import entmax15
 from torchinfo import summary
 from torchview import draw_graph
 
-from .evaluation_utils import apply_eval_metrics_mean_across_seq
+from .evaluation_utils import (
+    apply_eval_metrics_mean_across_seq,
+    global_multiclass_classification_eval_metrices,
+)
 from .loss_utils import calc_loss
 
 
@@ -92,9 +97,7 @@ class EarlyStopper:
         self.min_validation_loss = float("inf")
         self.best_model_state = None
 
-    def early_stop(
-        self, validation_loss, model, optimizer, scheduler, epoch, path: Path
-    ) -> bool:
+    def early_stop(self, validation_loss, model, optimizer, scheduler, epoch, path: Path) -> bool:
         """Check if the validation loss has improved and update the model state accordingly
 
         Args:
@@ -162,16 +165,12 @@ def metadata_tensor_collector(
         if feature_name in batch:
             # differentiate scalar & categorical, .to(device) needs to be done for each elem. in list
             if feature_name.endswith("_scaled"):
-                scalar_metadata_tensors.append(
-                    batch[feature_name].to(device, dtype=torch.float32)
-                )
+                scalar_metadata_tensors.append(batch[feature_name].to(device, dtype=torch.float32))
             elif feature_name.endswith("_int_categ"):
-                categorical_metadata_tensors.append(
-                    batch[feature_name].to(device, dtype=torch.int64)
-                )
+                categorical_metadata_tensors.append(batch[feature_name].to(device, dtype=torch.int64))
             else:
                 raise ValueError(
-                    f"Feature {feature_name} does not end with '_scaled' or '_int_categ', cannot determine metadata type"
+                    f"Feature {feature_name} does not end with '_scaled' or '_int_categ', can't determine metadata type"
                 )
         else:
             raise ValueError(f"Feature {feature_name} not found in batch")
@@ -188,17 +187,18 @@ def metadata_tensor_collector(
     )
 
 
-def model_summary_n_graph(
-    model: torch.nn.Module, tmp_input_data: Union[Iterable, torch.Tensor], OUTDIR: Path
-):
+def model_summary_n_graph(model: torch.nn.Module, tmp_input_data: Union[Iterable, torch.Tensor], OUTDIR: Path):
     """tabular summary & model architecture graph
 
     Args:
         model (torch.nn.Module): model to be summarized
         tmp_input_data (Union[Iterable, torch.Tensor]): input data for the forward() call of the model,
-            either a list of several inputs (src: torch.Tensor, list_of_scalar_meta_tensors: Iterable (of tensors) = None,
-            list_of_categorical_meta_tensors: Iterable (of tensors) = None, meta_integration_way: str = "pre_transf_concat")
-            in the metadata case, or a single tensor (src) if no metadata is used.
+            either a list of several inputs (
+                src: torch.Tensor,
+                list_of_scalar_meta_tensors: Iterable (of tensors) = None,
+                list_of_categorical_meta_tensors: Iterable (of tensors) = None,
+                meta_integration_way: str = "pre_transf_concat"
+            ) in the metadata case, or a single tensor (src) if no metadata is used.
         OUTDIR (Path): output directory for the model architecture graph
 
     Author: Ayla Schröder
@@ -207,9 +207,7 @@ def model_summary_n_graph(
     # tabular summary of the model architecture & parameters, etc. (torchinfo)
     summary(
         model=model,
-        input_data=[
-            x if x is not None else 0 for x in tmp_input_data
-        ],  # torchinfo can't deal with None values
+        input_data=[x if x is not None else 0 for x in tmp_input_data],  # torchinfo can't deal with None values
         col_names=[
             "input_size",
             "output_size",
@@ -264,9 +262,7 @@ def initialize_lr_scheduler(optimizer, training_kwargs):
     """
     lr_name = training_kwargs["lr_scheduler"]
     if lr_name not in available_lr_scheduler:
-        raise NotImplementedError(
-            f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}"
-        )
+        raise NotImplementedError(f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}")
     scheduler_class = available_lr_scheduler[lr_name]
     return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
 
@@ -292,7 +288,8 @@ def get_data(config, device):
     )
 
     # create example data
-    # Size of each input data dimension (via input_size), or example input (via input_data) | for cs model, use input_data
+    # Size of each input data dimension (via input_size), or example input (via input_data)
+    # | for cs model, use input_data
     tmp_batch = next(iter(data.tensor_train_data))
 
     if config.shared_of_data_n_training["model_features"] is None:
@@ -300,7 +297,7 @@ def get_data(config, device):
             tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(device),
         )  # first input to model forward call: 1 batch of encoded seq.
     else:
-        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model initialization
+        # extract the metadata tensors & their dimensions from first batch - used for model summary & for model init.
         tmp_scalar_meta, tmp_cat_meta = metadata_tensor_collector(
             tmp_batch, config.shared_of_data_n_training["model_features"], device
         )
@@ -308,7 +305,8 @@ def get_data(config, device):
             tmp_batch[config.shared_of_data_n_training["sequence_column"]].to(
                 device
             ),  # first input to model forward call: 1 batch of encoded seq.
-            # second & third input to model forward call: lists of scalar & categorical 1D metadata features; generating method already sends them to device
+            # second & third input to model forward call: lists of scalar & categorical 1D metadata features;
+            # generating method already sends them to device
             tmp_scalar_meta,
             tmp_cat_meta,
         ]
@@ -316,32 +314,33 @@ def get_data(config, device):
     return data, tmp_input_data
 
 
-def _log_training_batch(
-    epoch, b_nr, train_seq_len, train_loss_item, scheduler, training_kwargs
-):
-    """Log training info per batch to wandb
+def _add_batch_nr(trimmed: dict | None, b_nr: int) -> dict | None:
+    """Annotate every trimmed sample of a batch with the number of the batch it comes from."""
+    if trimmed is not None:
+        trimmed["batch_nr"] = torch.full_like(trimmed["loss"], b_nr, dtype=torch.long)
+    return trimmed
+
+
+def _concat_trimmed(trimmed_batches: list) -> dict | None:
+    """Combine the trimmed samples of all batches of an epoch into one dict of tensors.
 
     Args:
-        epoch (_type_): current epoch
-        b_nr (_type_): current batch number
-        train_seq_len (_type_): current training step count (number of sequences seen so far)
-        train_loss_item (_type_): training loss for current batch
-        scheduler (_type_): learning rate scheduler
-        training_kwargs (_type_): training kwargs from config
-
-    Author:
-        Ayla Schröder
+        trimmed_batches (list): per-batch trimmed dicts (prediction, label, loss, sequence, batch_nr),
+            batches without trimmed samples are None and skipped.
+    Returns:
+        dict | None: same keys, tensors concatenated across batches; None if nothing was trimmed.
     """
-    training_logging = {
-        "epoch": epoch,
-        "train_batch_nr": b_nr,
-        "train_step": train_seq_len,
-        "train_loss_per_batch": train_loss_item,
-    }
-    if training_kwargs["lr_scheduler"] == "CyclicLR":
-        scheduler.step()
-        training_logging["current_lr"] = scheduler.get_last_lr()[0]
-    wandb.log(training_logging)
+    trimmed_batches = [t for t in trimmed_batches if t is not None]
+    if len(trimmed_batches) == 0:
+        return None
+    combined = {}
+    for key in ("prediction", "label", "loss", "batch_nr"):
+        combined[key] = torch.cat([t[key] for t in trimmed_batches])
+    if all(t["sequence"] is not None for t in trimmed_batches):
+        combined["sequence"] = torch.cat([t["sequence"] for t in trimmed_batches])
+    else:
+        combined["sequence"] = None
+    return combined
 
 
 def train_one_epoch(
@@ -373,7 +372,9 @@ def train_one_epoch(
     Returns:
         _type_: sum of training losses for the epoch, updated training step count
         trimmed : dict | None
-            Dict with keys: prediction, label, loss (only if return_trimmed=True)
+            Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
+            prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
+            or nothing was trimmed.
 
     Author:
         Ayla Schröder
@@ -381,18 +382,13 @@ def train_one_epoch(
     model.train()
     train_step_count = train_step_count_start
     train_loss_sum = 0.0
+    trimmed_batches = []
 
     for b_nr, batch in enumerate(train_loader, start=1):
-        train_seq = batch[data_column_kwargs["sequence_column"]].to(
-            device, dtype=torch.long
-        )
-        train_label = batch[data_column_kwargs["label_column"]].to(
-            device, dtype=torch.float32
-        )
+        train_seq = batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
+        train_label = batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32)
 
-        scalar_meta, cat_meta = metadata_tensor_collector(
-            batch, data_column_kwargs["model_features"], device
-        )
+        scalar_meta, cat_meta = metadata_tensor_collector(batch, data_column_kwargs["model_features"], device)
 
         optimizer.zero_grad()
 
@@ -411,9 +407,7 @@ def train_one_epoch(
             return_trimmed=return_trimmed,
             sample_sequences=train_seq,
         )
-        if trimmed is not None:
-            # add batch nr
-            trimmed["batch_nr"] = b_nr
+        trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
         train_loss.backward()  # torch.ones_like(train_loss) # not needed for scalar loss
         optimizer.step()
@@ -421,17 +415,7 @@ def train_one_epoch(
         train_step_count += len(train_seq)
         train_loss_sum += train_loss.item()
 
-        # works no longer - but also not critical
-        # _log_training_batch(
-        #     epoch=wandb.run.step if wandb.run is not None else 0,
-        #     b_nr=b_nr,
-        #     train_seq_len=train_step_count,
-        #     train_loss_item=train_loss.item(),
-        #     scheduler=scheduler,
-        #     training_kwargs=training_kwargs,
-        # )
-
-    return train_loss_sum, train_step_count, trimmed
+    return train_loss_sum, train_step_count, _concat_trimmed(trimmed_batches)
 
 
 def validate_one_epoch(
@@ -443,6 +427,7 @@ def validate_one_epoch(
     multimodal_weighting,
     training_kwargs,
     device,
+    num_charges: int,
     return_trimmed: bool = False,
 ):
     """Validate the model for one epoch
@@ -454,11 +439,17 @@ def validate_one_epoch(
         loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
         training_kwargs (_type_): training kwargs from config
         device (_type_): device to be used
+        num_charges (int): number of charge states (classes) of the model
         return_trimmed (bool): whether to return trimmed samples
     Returns:
         _type_: sum of validation losses for the epoch, evaluation metrics per batch
         trimmed : dict | None
-            Dict with keys: prediction, label, loss (only if return_trimmed=True)
+            Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
+            prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
+            or nothing was trimmed.
+        dom_cs_mcc : float
+            MCC of the dominant CS (argmax of label vs. argmax of prediction) across the whole
+            validation set (no trimming, no weighting).
 
     Author:
         Ayla Schröder
@@ -466,6 +457,8 @@ def validate_one_epoch(
     model.eval()
     val_loss_sum = 0.0
     eval_metrics_per_batch = {}
+    trimmed_batches = []
+    pred_dom_cs, label_dom_cs = [], []
 
     if training_kwargs["metric_list"] is not None:
         for met in training_kwargs["metric_list"]:
@@ -473,16 +466,10 @@ def validate_one_epoch(
 
     with torch.no_grad():
         for b_nr, val_batch in enumerate(val_loader, start=1):
-            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(
-                device, dtype=torch.long
-            )
-            val_label = val_batch[data_column_kwargs["label_column"]].to(
-                device, dtype=torch.float32
-            )
+            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
+            val_label = val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32)
 
-            scalar_meta, cat_meta = metadata_tensor_collector(
-                val_batch, data_column_kwargs["model_features"], device
-            )
+            scalar_meta, cat_meta = metadata_tensor_collector(val_batch, data_column_kwargs["model_features"], device)
 
             val_prediction = model(
                 src=val_seq,
@@ -501,19 +488,30 @@ def validate_one_epoch(
             )
             val_loss_sum += val_loss.item()
 
-            if trimmed is not None:
-                # add batch nr
-                trimmed["batch_nr"] = b_nr
+            trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
+
+            # 0-based dominant CS for the MCC over the whole validation set
+            pred_dom_cs.append(torch.argmax(val_prediction, dim=1).cpu())
+            label_dom_cs.append(torch.argmax(val_label, dim=1).cpu())
 
             if training_kwargs["metric_list"] is not None:
+                # evaluation metrics expect probability vectors, the model outputs logits
                 eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
-                    predicted_label=val_prediction,
+                    predicted_label=entmax15(val_prediction, dim=-1),
                     actual_label=val_label,
                     eval_metrics_mean_across_seq=eval_metrics_per_batch,
                     device=device,
                 )
 
-    return val_loss_sum, eval_metrics_per_batch, trimmed
+    dom_cs_mcc = global_multiclass_classification_eval_metrices(
+        outpath=None,
+        predicted_label=torch.cat(pred_dom_cs),
+        actual_label=torch.cat(label_dom_cs),
+        global_eval_metrics={"mcc": 0.0},
+        nr_of_charge_states=num_charges,
+    )["mcc"].item()
+
+    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc
 
 
 def compute_epoch_metrics(
@@ -522,6 +520,7 @@ def compute_epoch_metrics(
     train_loader_len,
     val_loader_len,
     eval_metrics_per_batch,
+    dom_cs_mcc,
 ):
     """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior.
     Args:
@@ -530,6 +529,7 @@ def compute_epoch_metrics(
         train_loader_len (_type_): number of batches in the training loader
         val_loader_len (_type_): number of batches in the validation loader
         eval_metrics_per_batch (_type_): evaluation metrics accumulated over validation batches
+        dom_cs_mcc (float): MCC of the dominant CS across the validation set (already a full-epoch value)
     Returns:
         _type_: evaluation metrics for the epoch
 
@@ -544,4 +544,37 @@ def compute_epoch_metrics(
     for key, val in eval_metrics_per_batch.items():
         eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
 
+    eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
+
     return eval_metrics_per_epoch
+
+
+def save_known_pids(config: dict) -> None:
+    """Save the projects (PIDs) the model is trained on as `known_pids.csv` in the output dir as defined in the config.
+
+    Needed later for the PID calibration of unseen datasets (see calibration_utils.load_known_pid_map()).
+    Reads only the columns PXD_id & PXD_id_int_categ from the training data. Skipped, if the model
+    doesn't use PID as metadata.
+
+    Args:
+        config (dict): parsed config (see load_n_parse_config()).
+
+    Author:
+        Ayla Schröder
+    """
+    if "PXD_id_int_categ" not in (config["shared_of_data_n_training"]["model_features"] or []):
+        print("PID is not a model feature - known_pids.csv not written")
+        return
+
+    columns = ["PXD_id", "PXD_id_int_categ"]
+    data_source = config["data"]["data_source"]
+    if config["data"]["data_format"] == "parquet":
+        known = pd.read_parquet(data_source, columns=columns)
+    elif config["data"]["data_format"] == "csv":
+        known = pd.read_csv(data_source, usecols=columns)
+    else:
+        print(f"data_format {config['data']['data_format']} not supported - known_pids.csv not written")
+        return
+
+    known = known.drop_duplicates().sort_values("PXD_id_int_categ")
+    known.to_csv(Path(config["general"]["output_dir"]) / "known_pids.csv", index=False)
