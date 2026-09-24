@@ -23,8 +23,8 @@ from entmax import entmax15
 
 from .calibration_utils import load_known_pid_map, pid_calibration
 from .config_utils import dataset_kwargs_from_config
-from .loss_utils import initialize_loss_criterion
-from .model_utils import _forward_and_score_batch, compute_mean_categorical_embedding
+from .loss_utils import calc_loss, initialize_loss_criterion
+from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
 
 PREDICTIONS_FILENAME = "predictions_post_pid_calibration.parquet"
@@ -145,15 +145,26 @@ def model_inference(
                         device, dtype=torch.float32
                     )  # the index of 0 assumes PID is used alone
 
-            charge_prediction, loss = _forward_and_score_batch(
-                pcs_transformer_encoder=pcs_transformer_encoder,
-                seq=seq,
-                label=label,
-                criterion=criterion,
-                scalar_metadata_tensors=scalar_metadata_tensors,
-                categorical_metadata_tensors=categorical_metadata_tensors,
-                provided_cat_meta_embedding=meta_embeddings_dict,
-                best_dense_meta=best_dense_meta,
+            if best_dense_meta is None:
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    list_of_scalar_meta_tensors=scalar_metadata_tensors,
+                    list_of_categorical_meta_tensors=categorical_metadata_tensors,
+                    provided_cat_meta_embedding=meta_embeddings_dict if len(meta_embeddings_dict) > 0 else None,
+                )
+            else:
+                charge_prediction = pcs_transformer_encoder(
+                    src=seq,
+                    provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(batch_size, -1),
+                )
+
+            # loss: 1 value per sequence, over the WHOLE loss distribution (no loss trimming), no loss weighting
+            loss, _ = calc_loss(
+                charge_prediction,
+                label,
+                criterion,
+                loss_percentile_excl_from_mean=None,
+                multimodal_weighting=False,
             )
 
             logits_predictions_vector.append(charge_prediction)
@@ -355,9 +366,11 @@ def run_inference(
     pids_known_to_model_map = load_known_pid_map(config)
 
     # same criterion as during training, but per sequence (reduction="none")
+    # (no "loss" section in the config -> loss_method None: default loss of the model flavour)
+    loss_config = config.get("loss", {})
     criterion = initialize_loss_criterion(
-        loss_name=config["loss"].get("loss_method") if ("loss" in config and "loss_method" in config.loss) else None,
-        loss_params={**config["loss"]["loss_params"], "reduction": "none"},
+        loss_name=loss_config.get("loss_method"),
+        loss_params={**loss_config.get("loss_params", {}), "reduction": "none"},
         model_flavour=flavour,
     )
 

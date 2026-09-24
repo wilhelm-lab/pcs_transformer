@@ -514,41 +514,6 @@ def validate_one_epoch(
     return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc
 
 
-def compute_epoch_metrics(
-    train_loss_sum,
-    val_loss_sum,
-    train_loader_len,
-    val_loader_len,
-    eval_metrics_per_batch,
-    dom_cs_mcc,
-):
-    """Aggregate per-batch sums into per-epoch averages and format keys to match prior behavior.
-    Args:
-        train_loss_sum (_type_): sum of training losses for the epoch
-        val_loss_sum (_type_): sum of validation losses for the epoch
-        train_loader_len (_type_): number of batches in the training loader
-        val_loader_len (_type_): number of batches in the validation loader
-        eval_metrics_per_batch (_type_): evaluation metrics accumulated over validation batches
-        dom_cs_mcc (float): MCC of the dominant CS across the validation set (already a full-epoch value)
-    Returns:
-        _type_: evaluation metrics for the epoch
-
-    Author:
-        Ayla Schröder
-    """
-    eval_metrics_per_epoch = {}
-    eval_metrics_per_epoch["train_loss"] = train_loss_sum / train_loader_len
-    eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
-
-    # other metrics were accumulated over validation batches
-    for key, val in eval_metrics_per_batch.items():
-        eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
-
-    eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
-
-    return eval_metrics_per_epoch
-
-
 def save_known_pids(config: dict) -> None:
     """Save the projects (PIDs) the model is trained on as `known_pids.csv` in the output dir as defined in the config.
 

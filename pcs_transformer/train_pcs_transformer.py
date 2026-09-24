@@ -25,7 +25,6 @@ from tqdm.auto import tqdm
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
     EarlyStopper,
-    compute_epoch_metrics,
     get_data,
     initialize_loss_criterion,
     initialize_lr_scheduler,
@@ -108,6 +107,7 @@ def train_val_pipeline(hyperparameters):
             if trimmed is None:
                 return
 
+            trimmed_dir.mkdir(parents=True, exist_ok=True)
             pd.DataFrame(
                 {
                     "batch_nr": trimmed["batch_nr"].numpy(),
@@ -117,6 +117,9 @@ def train_val_pipeline(hyperparameters):
                     "sequence": list(trimmed["sequence"].numpy()) if trimmed["sequence"] is not None else None,
                 }
             ).to_parquet(trimmed_dir / f"{split}_split_epoch{epoch}.parquet", index=False)
+
+        # optional in the config, no trimmed samples are collected/saved if missing
+        return_trimmed = config.loss.get("return_trimmed", False)
 
         for epoch in tqdm(range(config.training["number_of_epochs"])):
             # Train
@@ -134,7 +137,7 @@ def train_val_pipeline(hyperparameters):
                 training_kwargs=config.training,
                 device=device,
                 train_step_count_start=train_step_count,
-                return_trimmed=config.loss["return_trimmed"],
+                return_trimmed=return_trimmed,
             )
             save_trimmed(trimmed_train, "train", epoch)
 
@@ -156,19 +159,23 @@ def train_val_pipeline(hyperparameters):
                 training_kwargs=config.training,
                 device=device,
                 num_charges=config.model["num_charges"],
-                return_trimmed=config.loss["return_trimmed"],
+                return_trimmed=return_trimmed,
             )
             save_trimmed(trimmed_val, "val", epoch)
 
             # Aggregate metrics
-            eval_metrics_per_epoch = compute_epoch_metrics(
-                train_loss_sum,
-                val_loss_sum,
-                train_loader_len=len(data.tensor_train_data),
-                val_loader_len=len(data.tensor_val_data),
-                eval_metrics_per_batch=eval_metrics_per_batch,
-                dom_cs_mcc=dom_cs_mcc,
-            )
+            # per-batch sums -> per-epoch averages
+            train_loader_len = len(data.tensor_train_data)
+            val_loader_len = len(data.tensor_val_data)
+            eval_metrics_per_epoch = {
+                "train_loss": train_loss_sum / train_loader_len,
+                "val_loss": val_loss_sum / val_loader_len,
+            }
+            # other metrics were accumulated over validation batches
+            for key, val in eval_metrics_per_batch.items():
+                eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+            # already a value across the whole validation set
+            eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch
 
             # Scheduler step for ReduceLROnPlateau

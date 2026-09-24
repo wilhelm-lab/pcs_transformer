@@ -26,7 +26,6 @@ __all__ = [
     "save_checkpoint",
     "load_checkpoint",
     "initialize_lr_scheduler",
-    "compute_epoch_metrics",
     "get_data",
     "validate_one_epoch",
     "train_one_epoch",

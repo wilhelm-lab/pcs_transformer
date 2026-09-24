@@ -3,7 +3,6 @@
 Author: Ayla Schröder
 """
 
-
 import torch
 import torch.nn as nn
 
@@ -47,9 +46,7 @@ available_losses = {
 }
 
 
-def initialize_loss_criterion(
-    loss_name: str, loss_params: str, model_flavour: str
-) -> torch.nn.Module:
+def initialize_loss_criterion(loss_name: str, loss_params: str, model_flavour: str) -> torch.nn.Module:
     """initialize loss criterion
 
     currently using pre-defined functions: https://pytorch.org/docs/stable/nn.html#loss-functions
@@ -75,10 +72,14 @@ def initialize_loss_criterion(
         )
 
     default_loss = available_losses["cross_entropy_loss"]  # for dominant CS
+    if loss_name is None:
+        loss_params = {"reduction": "none", **loss_params}
     if model_flavour == "observed":
         default_loss = available_losses["binary_cross_entropy_loss"]
     elif model_flavour == "relative":
-        default_loss = available_losses["mse_loss"]
+        default_loss = available_losses["crps_loss"]
+        if loss_name is None:
+            loss_params = {"reduction": "none", "normalization": "entmax", **loss_params}
 
     loss_class = available_losses.get(loss_name, default_loss)
     criterion = loss_class(**loss_params)
@@ -126,14 +127,10 @@ def calc_loss(
     else:
         loss = criterion(prediction, label)
 
-    needs_per_sample = (
-        loss_percentile_excl_from_mean is not None or multimodal_weighting
-    )
+    needs_per_sample = loss_percentile_excl_from_mean is not None or multimodal_weighting
 
     if needs_per_sample and criterion.reduction != "none":
-        raise ValueError(
-            "Trimming and/or weighting require criterion.reduction == 'none'."
-        )
+        raise ValueError("Trimming and/or weighting require criterion.reduction == 'none'.")
 
     # optional trimming (based on RAW loss)
     trimmed = None
@@ -149,9 +146,7 @@ def calc_loss(
                     "prediction": prediction[trimmed_mask].detach().cpu(),
                     "label": label[trimmed_mask].detach().cpu(),
                     "loss": loss[trimmed_mask].detach().cpu(),
-                    "sequence": sample_sequences[trimmed_mask].detach().cpu()
-                    if sample_sequences is not None
-                    else None,
+                    "sequence": sample_sequences[trimmed_mask].detach().cpu() if sample_sequences is not None else None,
                 }
         # apply trimming
         loss = loss[mask]
@@ -173,9 +168,7 @@ def calc_loss(
         return (weights * loss).sum(), trimmed
 
     # no weighting
-    final_loss = (
-        loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
-    )
+    final_loss = loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
 
     # TODO fix the behaviour regarding returning of averaged or non-averaged loss!
 

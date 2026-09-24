@@ -20,7 +20,7 @@ from dlomix.data.charge_state import ChargeStateDataset
 
 from .config_utils import dataset_kwargs_from_config
 from .evaluation_utils import global_multiclass_classification_eval_metrices
-from .model_utils import _forward_and_score_batch
+from .loss_utils import calc_loss, initialize_loss_criterion
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
 KNOWN_PIDS_FILENAME = "known_pids.csv"
@@ -163,7 +163,7 @@ def pid_calibration(
 
     # model_features is ["PXD_id_int_categ", "raw_file_int_categ"] with no scalar metadata
     # features for this model, so these indices also index directly into the categorical-only
-    # tensor list the model's forward() consumes (see _forward_and_score_batch below).
+    # tensor list the model's forward() consumes.
     pid_feature_index = dataset_kwargs["model_features"].index("PXD_id_int_categ")
     rid_feature_index = dataset_kwargs["model_features"].index("raw_file_int_categ")
 
@@ -173,6 +173,16 @@ def pid_calibration(
     # fetch the (non-tensor) kept columns once for the whole encoded dataset, sliced per chunk
     # below - mirrors the mean_RID_embedding slicing pattern already used in model_inference().
     kept_column_values = {col: np.asarray(encoded_dataset["test"][col]) for col in dataset_columns_to_keep}
+
+    if criterion is None:
+        # fallback: same criterion as during training, but per sequence (reduction="none");
+        # no "loss" section in the config -> loss_method None: default loss of the model flavour
+        loss_config = config.get("loss", {})
+        criterion = initialize_loss_criterion(
+            loss_name=loss_config.get("loss_method"),
+            loss_params={**loss_config.get("loss_params", {}), "reduction": "none"},
+            model_flavour=config["model"]["model_flavour"],
+        )
 
     model.eval()
     collect_all_preds = []
@@ -199,15 +209,19 @@ def pid_calibration(
             categorical_metadata_tensors[pid_feature_index] = tiled_pid_ids
             categorical_metadata_tensors[rid_feature_index] = placeholder_rid_ids
 
-            charge_prediction, loss = _forward_and_score_batch(
-                pcs_transformer_encoder=model,
-                seq=tiled_seq,
-                label=tiled_label,
-                criterion=criterion,
-                scalar_metadata_tensors=None,
-                categorical_metadata_tensors=categorical_metadata_tensors,
+            charge_prediction = model(
+                src=tiled_seq,
+                list_of_scalar_meta_tensors=None,
+                list_of_categorical_meta_tensors=categorical_metadata_tensors,
                 provided_cat_meta_embedding={rid_feature_index: tiled_rid_embed},
-                best_dense_meta=None,
+            )
+            # loss: 1 value per sequence, no loss trimming, no loss weighting
+            loss, _ = calc_loss(
+                charge_prediction,
+                tiled_label,
+                criterion,
+                loss_percentile_excl_from_mean=None,
+                multimodal_weighting=False,
             )
 
             predicted_dom_cs = torch.argmax(charge_prediction, dim=1).cpu().numpy() + 1
