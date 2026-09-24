@@ -341,24 +341,25 @@ def global_multiclass_classification_eval_metrices(
 
 def evaluate_predictions_per_group(
     per_seq_df: pd.DataFrame,
-    config: dict,
     outdir: Path,
+    num_charges: int,
     group_cols: tuple | list = ("PXD_id", "raw_file_int_categ"),
     seq_metric_list: list = DEFAULT_SEQ_METRICS,
     chunk_size: int = 100_000,
+    tag: str = "",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Evaluate the per-sequence predictions of inference_utils.run_inference(), per group.
 
     Args:
         per_seq_df (pd.DataFrame): output of run_inference(): one row per sequence across all groups,
             with loss, dominant_cs, predicted_dom_cs, the group columns and, for CSD models,
-            csd_vector & predicted_csd (both in probability space).
+            csd_vector & csd_prediction (both in probability space).
         config (dict): parsed model config; used for the number of charge states.
         outdir (Path): directory the two result tables are saved to.
         group_cols (tuple | list, optional): columns defining one group. Defaults to
             ("PXD_id", "raw_file_int_categ").
         seq_metric_list (list, optional): sequence-wise CSD metrics to compute (keys of
-            apply_eval_metrics_per_seq); only used if the table has csd_vector & predicted_csd.
+            apply_eval_metrics_per_seq); only used if the table has csd_vector & csd_prediction.
             Defaults to DEFAULT_SEQ_METRICS.
         chunk_size (int, optional): number of sequences per metric computation batch.
 
@@ -376,19 +377,32 @@ def evaluate_predictions_per_group(
     group_cols = list(group_cols)
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    num_charges = config["model"]["num_charges"]
 
     per_seq = per_seq_df[
         group_cols
-        + [c for c in ["modified_sequence", "dominant_cs", "predicted_dom_cs", "loss"] if c not in group_cols]
+        + [
+            c
+            for c in [
+                "modified_sequence",
+                "proforma",
+                "dominant_cs",
+                "predicted_dom_cs",
+                "loss",
+                "csd_vector",
+                "csd_prediction",
+            ]
+            if (c not in group_cols and c in per_seq_df)
+        ]
     ].copy()
-    per_seq["dom_cs_error"] = per_seq["predicted_dom_cs"] - per_seq["dominant_cs"]
+
+    if "predicted_dom_cs" in per_seq.columns:
+        per_seq["dom_cs_error"] = per_seq["predicted_dom_cs"] - per_seq["dominant_cs"]
 
     value_cols = ["loss", "dom_cs_error"]
 
-    if "predicted_csd" in per_seq_df.columns and "csd_vector" in per_seq_df.columns:
+    if "csd_prediction" in per_seq_df.columns and "csd_vector" in per_seq_df.columns:
         metrics = list(seq_metric_list)
-        pred_all = np.stack(per_seq_df["predicted_csd"].to_numpy())
+        pred_all = np.stack(per_seq_df["csd_prediction"].to_numpy())
         label_all = np.stack(per_seq_df["csd_vector"].to_numpy())
         collected = {m: [] for m in metrics}
         for start in range(0, len(per_seq_df), chunk_size):
@@ -406,25 +420,30 @@ def evaluate_predictions_per_group(
         per_seq["number_diff_cs"] = (label_all != 0).sum(axis=1)
         value_cols += metrics
 
-    # per group: mean, median & std of the sequence-wise values, and the global dominant CS MCC
-    agg = per_seq.groupby(group_cols)[value_cols].agg(["mean", "median", "std"])
-    agg.columns = [f"{stat}_{col}" for col, stat in agg.columns]
-    per_group = agg.reset_index()
-    per_group.insert(len(group_cols), "n", per_seq.groupby(group_cols).size().values)
+    per_seq.to_parquet(outdir / f"eval_metrics_per_sequence{tag}.parquet", index=False)
 
-    mcc_per_group = []
-    for _, sdf in per_seq.groupby(group_cols):
-        mcc_res = global_multiclass_classification_eval_metrices(
-            outpath=None,
-            predicted_label=torch.tensor(sdf["predicted_dom_cs"].values) - 1,
-            actual_label=torch.tensor(sdf["dominant_cs"].values) - 1,
-            global_eval_metrics={"mcc": 0.0},
-            nr_of_charge_states=num_charges,
-        )
-        mcc_per_group.append(mcc_res["mcc"].item())
-    per_group["mcc"] = mcc_per_group
+    if "predicted_dom_cs" in per_seq.columns:
+        # per group: mean, median & std of the sequence-wise values, and the global dominant CS MCC
+        agg = per_seq.groupby(group_cols)[value_cols].agg(["mean", "median", "std"])
+        agg.columns = [f"{stat}_{col}" for col, stat in agg.columns]
+        per_group = agg.reset_index()
+        per_group.insert(len(group_cols), "n", per_seq.groupby(group_cols).size().values)
 
-    per_seq.to_parquet(outdir / "eval_metrics_per_sequence.parquet", index=False)
-    per_group.to_parquet(outdir / "eval_metrics_per_group.parquet", index=False)
+        mcc_per_group = []
+        for _, sdf in per_seq.groupby(group_cols):
+            mcc_res = global_multiclass_classification_eval_metrices(
+                outpath=None,
+                predicted_label=torch.tensor(sdf["predicted_dom_cs"].values) - 1,
+                actual_label=torch.tensor(sdf["dominant_cs"].values) - 1,
+                global_eval_metrics={"mcc": 0.0},
+                nr_of_charge_states=num_charges,
+            )
+            mcc_per_group.append(mcc_res["mcc"].item())
+        per_group["mcc"] = mcc_per_group
+
+        per_group.to_parquet(outdir / f"eval_metrics_per_group{tag}.parquet", index=False)
+
+    else:
+        per_group = None
 
     return per_seq, per_group
