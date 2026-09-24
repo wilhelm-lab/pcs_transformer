@@ -32,6 +32,8 @@ def load_n_parse_config(config_path: str) -> dict:
         config_path (Path): path to the yaml config file.
     Returns:
         config (dict): loaded and parsed config as nested dict.
+
+    Author: Ayla Schröder
     """
 
     # load config
@@ -40,6 +42,14 @@ def load_n_parse_config(config_path: str) -> dict:
             config = yaml.safe_load(stream)
         except yaml.YAMLError as exc:
             print(exc)
+
+    print(f"MODEL FLAVOUR: {config['model'].get('model_flavour')}")
+
+    if config["model"].get("model_flavour") == "observed":
+        raise NotImplementedError(
+            "model_flavour 'observed' is only partially implemented (final activation & loss exist, but metrics, "
+            "PID calibration and inference are not) - not usable yet."
+        )
 
     # this is added for later tracking & reconstruction purposes
     if "script_path" not in config["general"]:
@@ -63,12 +73,6 @@ def load_n_parse_config(config_path: str) -> dict:
 
     if config["model"]["categorical_meta_feat_nr_cat"] == "None":
         config["model"]["categorical_meta_feat_nr_cat"] = None
-
-    if config["model"].get("model_flavour") == "observed":
-        raise NotImplementedError(
-            "model_flavour 'observed' is only partially implemented (final activation & loss exist, but metrics, "
-            "PID calibration and inference are not) - not usable yet."
-        )
 
     config["model"]["metadata_embedding_dim"] = int(config["model"]["metadata_embedding_dim"])
 
