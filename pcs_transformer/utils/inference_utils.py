@@ -281,6 +281,11 @@ def _infer_group(
                 "predicted_vector_entmax15": "csd_prediction",
             }
         )
+        # drop the unneeded columns
+        predictions = predictions.drop(
+            ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
+            axis=1,
+        )
 
     return predictions
 
