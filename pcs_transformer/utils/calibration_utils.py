@@ -50,7 +50,7 @@ def pid_calibration(
     model: torch.nn.Module,
     config: dict,
     outdir: Path,
-    orig_df: pd.DataFrame,  # df w/ seq. & labels, has original PXD_id
+    orig_df: pd.DataFrame,
     pids_known_to_model_map: dict,
     mean_rid_embedding: np.ndarray,
     random_state: int = 42,
@@ -64,19 +64,14 @@ def pid_calibration(
     model (holding RID fixed at a mean RID embedding, since the true raw file is unknown too), and
     returns the PID that yields the best MCC against the true dominant_cs labels.
 
-    The peptide sample is tokenized/encoded ONCE - the encoded sequences are identical for every
-    candidate PID, only the PID id fed into the model differs - then every candidate PID is
-    evaluated by tiling the encoded batch across all candidates and running the model in a small
-    number of large forward calls.
-
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder (see load_model()).
         config (dict): parsed model config (see load_n_parse_config()); used for dataset/model
             hyperparameters (sequence_column, label_column, model_features, max_seq_len, alphabet,
             encoding_scheme, dataset_type, num_charges).
         outdir (Path): directory to write calibration intermediates & results to.
-        orig_df (pd.DataFrame): peptides & labels for a single (PXD_id, raw_file_int_categ) holdout
-            group; must contain PXD_id, PXD_id_int_categ, modified_sequence, dominant_cs.
+        orig_df (pd.DataFrame): peptide sequences & labels for a single (PXD_id, raw_file_int_categ) holdout group;
+            must contain PXD_id, PXD_id_int_categ, raw_file_int_categ, modified_sequence, dominant_cs.
         pids_known_to_model_map (dict): {PXD_id: PXD_id_int_categ} of PIDs known to the model, e.g.
             from build_known_pid_map(). One candidate is scored per entry.
         mean_rid_embedding (np.ndarray): mean RID embedding to use as a stand-in for the unknown raw
@@ -104,14 +99,14 @@ def pid_calibration(
     Author: Ayla Schröder
     """
     dataset_kwargs = dataset_kwargs_from_config(config)
-
-    # get original dataset name
     orig_dataset_name = orig_df.PXD_id.iloc[0]
 
-    # extract top 1000 peptides of orig_df (based on andromeda score - not possible atm for dataset repo
-    # --> use some random representatives rn) # TODO implement selection based on andromeda
+    # extract top 1000 peptides of orig_df based on andromeda score, if no andromeda_score, use random sampling
     if len(orig_df) > 1000:
-        top1k = orig_df.sample(n=1000, random_state=random_state)
+        if "min_andromeda_score" in orig_df.columns:
+            top1k = orig_df.sort_values(by="min_andromeda_score", ascending=False).iloc[:1000]
+        else:
+            top1k = orig_df.sample(n=1000, random_state=random_state)
     else:
         top1k = orig_df
         print("dataframe has less than 1000 peptides: ", len(orig_df))
@@ -130,10 +125,9 @@ def pid_calibration(
     candidate_pid_values = np.array(list(pids_known_to_model_map.values()))
     num_candidates = len(candidate_projs)
 
-    # tokenize/encode the sampled peptides ONCE via a single ChargeStateDataset - identical for
-    # every candidate PID. PXD_id_int_categ / raw_file_int_categ are placeholders here - never
-    # read back from the encoded batch, the real candidate PID ids are injected manually into the
-    # model call below.
+    # tokenize/encode the sampled peptides once via ChargeStateDataset - identical for every candidate PID.
+    # PXD_id_int_categ / raw_file_int_categ are placeholders here, the real candidate PID ids are injected
+    # manually into the model call below.
     df = top1k.copy()
     df["orig_PXD_id"] = df["PXD_id"]
     df["orig_PXD_id_int_categ"] = df["PXD_id_int_categ"]
@@ -161,9 +155,6 @@ def pid_calibration(
 
     device = next(model.parameters()).device
 
-    # model_features is ["PXD_id_int_categ", "raw_file_int_categ"] with no scalar metadata
-    # features for this model, so these indices also index directly into the categorical-only
-    # tensor list the model's forward() consumes.
     pid_feature_index = dataset_kwargs["model_features"].index("PXD_id_int_categ")
     rid_feature_index = dataset_kwargs["model_features"].index("raw_file_int_categ")
 
@@ -194,16 +185,14 @@ def pid_calibration(
             chunk_size = seq.shape[0]
             chunk_slice = slice(b_nr * rows_per_data_chunk, b_nr * rows_per_data_chunk + chunk_size)
 
-            # tile this chunk of encoded sequences across every candidate PID into ONE combined
-            # forward call: (chunk_size * num_candidates, ...) rows, instead of 1 forward call
-            # per candidate PID.
+            # repeat the encoded sequences for every candidate PID, do 1 combined forward call
             tiled_seq = seq.repeat(num_candidates, 1)
             tiled_label = label.repeat(num_candidates, 1)
             tiled_rid_embed = mean_rid_embedding_t.unsqueeze(0).expand(chunk_size * num_candidates, -1)
             tiled_pid_ids = candidate_pid_tensor.repeat_interleave(chunk_size).to(device)
             placeholder_rid_ids = torch.zeros_like(
                 tiled_pid_ids
-            )  # unused: RID embedding is overridden via provided_cat_meta_embedding below
+            )  # RID embedding is overridden via provided_cat_meta_embedding below, but placeholder tensor is required
 
             categorical_metadata_tensors = [None, None]
             categorical_metadata_tensors[pid_feature_index] = tiled_pid_ids
@@ -253,13 +242,8 @@ def pid_calibration(
 
     del collect_all_preds
 
-    num_charges = config["model"]["num_charges"]
-    global_metric_list = [
-        "mcc",
-    ]
-
+    # per PID, get MCC
     collect_avgs = []
-
     for inference_pid, df in all_test_preds.groupby("inference_pid"):
         model_wise_agg = {
             "inference_pxd_id": df["inference_pxd_id"].iloc[0],
@@ -268,11 +252,6 @@ def pid_calibration(
             "mean_loss": df["loss"].mean(),
             "median_loss": df["loss"].median(),
         }
-
-        # compute global classification metrics
-        global_eval_metrics = {}
-        for metric in global_metric_list:
-            global_eval_metrics[metric] = 0.0
 
         # prepare inputs for Multiclass classification metrics -> adjust to make them 0-based, as expected by MCC
         actual_cs = torch.tensor(df.dominant_cs.values) - 1.0  # true charge states
@@ -283,16 +262,10 @@ def pid_calibration(
             outpath=outdir,
             predicted_label=pred_cs,
             actual_label=actual_cs,
-            global_eval_metrics=global_eval_metrics,
-            nr_of_charge_states=num_charges,
+            global_eval_metrics={"mcc": 0.0},
+            nr_of_charge_states=config["model"]["num_charges"],
         )
-
-        # add computed metrics to aggregation dict
-        for metric, metric_value in global_eval_metrics.items():
-            if metric == "confusion_matrix":
-                continue  # skip confusion matrix in aggregation dataframe
-            model_wise_agg[metric] = metric_value.item()
-
+        model_wise_agg["mcc"] = global_eval_metrics["mcc"].item()
         collect_avgs.append(model_wise_agg)
 
     test_loss_avgs = pd.DataFrame(collect_avgs)

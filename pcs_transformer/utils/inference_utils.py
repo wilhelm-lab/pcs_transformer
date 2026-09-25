@@ -86,7 +86,7 @@ def model_inference(
     elif "best_PID_embedding" in dataset_columns_to_keep:
         pid_embed_whole = hugg_dataset["test"]["best_PID_embedding"]
 
-    with torch.no_grad():  # No need to compute gradients during inference
+    with torch.no_grad():
         for b_nr, batch in enumerate(hugg_dataset.tensor_test_data):
             seq = batch[seq_column]
             label = batch[label_column]
@@ -145,7 +145,6 @@ def model_inference(
                         device, dtype=torch.float32
                     )  # the index of 0 assumes PID is used alone
 
-            if best_dense_meta is None:
                 charge_prediction = pcs_transformer_encoder(
                     src=seq,
                     list_of_scalar_meta_tensors=scalar_metadata_tensors,
@@ -153,12 +152,13 @@ def model_inference(
                     provided_cat_meta_embedding=meta_embeddings_dict if len(meta_embeddings_dict) > 0 else None,
                 )
             else:
+                # best_dense_meta is provided
                 charge_prediction = pcs_transformer_encoder(
                     src=seq,
                     provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(batch_size, -1),
                 )
 
-            # loss: 1 value per sequence, over the WHOLE loss distribution (no loss trimming), no loss weighting
+            # loss: 1 value per sequence, no loss trimming, no loss weighting
             loss, _ = calc_loss(
                 charge_prediction,
                 label,
@@ -252,10 +252,7 @@ def _infer_group(
         encoding_scheme=dataset_kwargs["encoding_scheme"],
         alphabet=dataset_kwargs["alphabet"],
         model_features=dataset_kwargs["model_features"],
-        # ChargeStateDataset appends its internal parsing columns to whatever list it's given,
-        # in place - pass a disposable copy so dataset_columns_to_keep (reused below for
-        # model_inference) stays untouched.
-        dataset_columns_to_keep=list(dataset_columns_to_keep),
+        dataset_columns_to_keep=list(dataset_columns_to_keep),  # copy
     )
 
     device = next(model.parameters()).device
@@ -272,24 +269,20 @@ def _infer_group(
             dataset_columns_to_keep=dataset_columns_to_keep,
         )
     )
+    predictions["PXD_id"] = orig_pxd_id
+    predictions["raw_file_int_categ"] = orig_rid
+    predictions["inference_pid"] = int(best_pid)
 
-    result = pd.DataFrame(
-        {
-            "loss": predictions["loss"].values,
-            "PXD_id": orig_pxd_id,
-            "raw_file_int_categ": orig_rid,
-            "modified_sequence": predictions["modified_sequence"].values,
-            "dominant_cs": predictions["dominant_cs"].values,
-            "inference_pid": int(best_pid),
-            "predicted_dom_cs": predictions["predicted_dom_cs"].values,
-        }
-    )
     if config["model"]["model_flavour"] == "relative":
         # CSD case: label & prediction as vectors in probability space
-        result["csd_vector"] = predictions[label_column].values
-        result["csd_prediction"] = predictions["predicted_vector_entmax15"].values
+        predictions = predictions.rename(
+            columns={
+                label_column: "csd_vector",
+                "predicted_vector_entmax15": "csd_prediction",
+            }
+        )
 
-    return result
+    return predictions
 
 
 def run_inference(
