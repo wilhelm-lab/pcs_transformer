@@ -238,7 +238,6 @@ def pid_calibration(
 
     # combine all full inference tables (no aggregation)
     all_test_preds = pd.concat(collect_all_preds, ignore_index=True)
-    print(all_test_preds.shape)
     if save_intermediates:
         all_test_preds.to_parquet(calibr_data_dir / "all_top1k_pept_preds.parquet", index=False)
 

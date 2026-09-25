@@ -10,11 +10,15 @@ Two levels:
 Author: Ayla Schröder
 """
 
+import copy
+import multiprocessing
+import os
 import shutil
 import uuid
+from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import datasets
 import numpy as np
@@ -23,6 +27,7 @@ import torch
 from dlomix.data.charge_state import ChargeStateDataset
 from entmax import entmax15
 
+from .._worker_init import silent_import_utils
 from .calibration_utils import load_known_pid_map, pid_calibration
 from .config_utils import dataset_kwargs_from_config
 from .loss_utils import calc_loss, initialize_loss_criterion
@@ -33,20 +38,25 @@ PREDICTIONS_FILENAME = "predictions_post_pid_calibration.parquet"
 
 
 @contextmanager
-def _hf_offline():
-    """Temporarily put HF `datasets` into offline mode.
+def _hf_offline_and_quiet():
+    """Temporarily put HF `datasets` into offline mode and hide its progress bars.
 
     All data here is local parquet, but every ChargeStateDataset() otherwise sends a hub request
-    (download-count ping, ~0.1 s each). Restores the previous setting on exit.
+    (download-count ping, ~0.1 s each) and prints several progress bars ("Generating test split",
+    "Mapping ...", "Casting the dataset"). Restores the previous settings on exit.
 
     Author: Ayla Schröder
     """
-    previous = datasets.config.HF_HUB_OFFLINE
+    previous_offline = datasets.config.HF_HUB_OFFLINE
+    previous_bars = datasets.is_progress_bar_enabled()
     datasets.config.HF_HUB_OFFLINE = True
+    datasets.disable_progress_bars()
     try:
         yield
     finally:
-        datasets.config.HF_HUB_OFFLINE = previous
+        datasets.config.HF_HUB_OFFLINE = previous_offline
+        if previous_bars:
+            datasets.enable_progress_bars()
 
 
 def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
@@ -323,6 +333,101 @@ def _infer_group(
     return predictions
 
 
+def _process_groups(
+    model: torch.nn.Module,
+    config: dict,
+    tmp_root: Path,
+    jobs: list[tuple[int, str, pd.DataFrame]],
+    n_groups: int,
+    pids_known_to_model_map: dict,
+    mean_rid_embedding: np.ndarray,
+    criterion: torch.nn.Module,
+    random_state: int,
+    calibration_batch_size: int,
+    inference_batch_size: int,
+) -> list[tuple[int, pd.DataFrame]]:
+    """PID calibration & inference for a list of groups, one after the other, on the device of `model`.
+
+    Args:
+        model (torch.nn.Module): trained model, already on the device to use.
+        config (dict): parsed model config.
+        tmp_root (Path): existing directory; every group gets its own subfolder.
+        jobs (list): (position of the group in the overall group list, group name, group table).
+        n_groups (int): overall number of groups, only for the progress print.
+        pids_known_to_model_map, mean_rid_embedding, criterion, random_state,
+        calibration_batch_size, inference_batch_size: see run_inference().
+
+    Returns:
+        list[tuple[int, pd.DataFrame]]: (position of the group, per-sequence table of the group, see _infer_group())
+
+    Author: Ayla Schröder
+    """
+    results = []
+    for group_pos, group_name, group_df in jobs:
+        print(f"[{group_pos + 1}/{n_groups}] {group_name}: {group_df.shape}")
+
+        group_tmp_dir = tmp_root / group_name
+        group_tmp_dir.mkdir()
+
+        best_pid, best_pxd_id = pid_calibration(
+            model=model,
+            config=config,
+            outdir=group_tmp_dir,
+            orig_df=group_df,
+            pids_known_to_model_map=pids_known_to_model_map,
+            mean_rid_embedding=mean_rid_embedding,
+            random_state=random_state,
+            calibration_batch_size=calibration_batch_size,
+            criterion=criterion,
+        )
+        print(f"{group_name}: RUNNING INFERENCE WITH PID:", best_pid)
+
+        results.append(
+            (
+                group_pos,
+                _infer_group(
+                    model=model,
+                    config=config,
+                    tmp_dir=group_tmp_dir,
+                    group_df=group_df,
+                    best_pid=best_pid,
+                    mean_rid_embedding=mean_rid_embedding,
+                    criterion=criterion,
+                    inference_batch_size=inference_batch_size,
+                ),
+            )
+        )
+    return results
+
+
+def _worker_process_groups(device: str, n_threads: int, model: torch.nn.Module, **kwargs) -> list:
+    """Entry point of one worker process: put the model on `device`, then run _process_groups().
+
+    Must live at module level (picklable for the spawned process).
+
+    Author: Ayla Schröder
+    """
+    torch.set_num_threads(n_threads)
+    with _hf_offline_and_quiet():
+        return _process_groups(model=model.to(device), **kwargs)
+
+
+def _split_groups_by_size(jobs: list[tuple[int, str, pd.DataFrame]], n_workers: int) -> list[list]:
+    """Distribute groups over workers so that every worker gets a similar total nr. of rows.
+
+    Greedy: largest group first, always to the currently least loaded worker.
+
+    Author: Ayla Schröder
+    """
+    buckets: list[list] = [[] for _ in range(n_workers)]
+    load = [0] * n_workers
+    for job in sorted(jobs, key=lambda j: len(j[2]), reverse=True):
+        w = load.index(min(load))
+        buckets[w].append(job)
+        load[w] += len(job[2])
+    return buckets
+
+
 def run_inference(
     model: torch.nn.Module,
     config: dict,
@@ -333,6 +438,8 @@ def run_inference(
     inference_batch_size: int = 4096,
     group_cols: Iterable[str] = ("PXD_id", "raw_file_int_categ"),
     keep_intermediates: bool = False,
+    devices: Sequence[str | torch.device] | None = None,
+    min_groups_per_worker: int = 4,
 ) -> pd.DataFrame:
     """PID calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
@@ -364,6 +471,16 @@ def run_inference(
             calibration. Defaults to ("PXD_id", "raw_file_int_categ").
         keep_intermediates (bool, optional): keep the temporary per-group files (for debugging)
             instead of deleting them. Defaults to False.
+        devices (Sequence[str | torch.device], optional): parallelize across groups. One worker process
+            per entry, each with its own copy of the model on that device, e.g. ["cuda:0", "cuda:1"]
+            or ["cpu"] * 4 (CPU cores are split evenly across the workers). Defaults to None:
+            everything runs sequentially in this process, on the device the model is on.
+            Parallelization only kicks in if every worker gets at least `min_groups_per_worker` groups,
+            because every worker pays a fixed startup cost (spawn, model copy, CUDA init); if there
+            are fewer groups, fewer workers are used, and if that leaves < 2, it runs sequentially.
+            Results are identical to the sequential run, in the same order. Uses the "spawn" start
+            method: in a script, call run_inference() under `if __name__ == "__main__":`.
+        min_groups_per_worker (int, optional): see devices. Defaults to 4.
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
@@ -409,49 +526,78 @@ def run_inference(
     tmp_root = outdir / f"_tmp_run_inference_{uuid.uuid4().hex[:8]}"
     tmp_root.mkdir()
 
-    # HF datasets pings the hub for every ChargeStateDataset(); the data is local, so don't
-    with _hf_offline():
-        try:
-            groups = list(orig_df.groupby(group_cols, sort=True))
-            collected = []
-            for counter, (group_key, group_df) in enumerate(groups, start=1):
-                group_name = "_".join(str(k) for k in (group_key if isinstance(group_key, tuple) else (group_key,)))
-                print(f"[{counter}/{len(groups)}] {group_name}: {group_df.shape}")
+    try:
+        groups = list(orig_df.groupby(group_cols, sort=True))
+        n_groups = len(groups)
+        jobs = []
+        for group_pos, (group_key, group_df) in enumerate(groups):
+            group_name = "_".join(str(k) for k in (group_key if isinstance(group_key, tuple) else (group_key,)))
+            jobs.append((group_pos, group_name, group_df))
 
-                group_tmp_dir = tmp_root / group_name
-                group_tmp_dir.mkdir()
+        shared_kwargs = dict(
+            config=config,
+            tmp_root=tmp_root,
+            n_groups=n_groups,
+            pids_known_to_model_map=pids_known_to_model_map,
+            mean_rid_embedding=mean_rid_embedding,
+            criterion=criterion,
+            random_state=random_state,
+            calibration_batch_size=calibration_batch_size,
+            inference_batch_size=inference_batch_size,
+        )
 
-                best_pid, best_pxd_id = pid_calibration(
-                    model=model,
-                    config=config,
-                    outdir=group_tmp_dir,
-                    orig_df=group_df,
-                    pids_known_to_model_map=pids_known_to_model_map,
-                    mean_rid_embedding=mean_rid_embedding,
-                    random_state=random_state,
-                    calibration_batch_size=calibration_batch_size,
-                    criterion=criterion,
+        n_workers = 1
+        if devices is not None:
+            devices = [str(d) for d in devices]
+            n_workers = min(len(devices), n_groups // max(1, min_groups_per_worker))
+            if n_workers < 2:
+                print(
+                    f"{n_groups} groups are too few to parallelize (min_groups_per_worker={min_groups_per_worker}),"
+                    " running sequentially"
                 )
-                print("RUNNING INFERENCE WITH PID:", best_pid, "and PXD_id:", best_pxd_id)
+                n_workers = 1
 
-                collected.append(
-                    _infer_group(
-                        model=model,
-                        config=config,
-                        tmp_dir=group_tmp_dir,
-                        group_df=group_df,
-                        best_pid=best_pid,
-                        mean_rid_embedding=mean_rid_embedding,
-                        criterion=criterion,
-                        inference_batch_size=inference_batch_size,
+        if n_workers == 1:
+            # the data is local: no hub pings & progress bars from HF datasets
+            with _hf_offline_and_quiet():
+                results = _process_groups(model=model, jobs=jobs, **shared_kwargs)
+        else:
+            devices = devices[:n_workers]
+            n_cores = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+            n_threads = max(1, n_cores // n_workers)
+            print(f"parallelizing {n_groups} groups over {devices} ({n_threads} torch threads each)")
+            buckets = _split_groups_by_size(jobs, n_workers)
+            model_copy = copy.deepcopy(model).cpu()  # workers move their own copy to their device
+            ctx = multiprocessing.get_context("spawn")  # fork isn't safe with CUDA
+            # one single-process pool per device: a failing worker raises in future.result(), no hang
+            executors = [
+                ProcessPoolExecutor(max_workers=1, mp_context=ctx, initializer=silent_import_utils) for _ in devices
+            ]
+            try:
+                futures = [
+                    ex.submit(
+                        _worker_process_groups,
+                        device=dev,
+                        n_threads=n_threads,
+                        model=model_copy,
+                        jobs=bucket,
+                        **shared_kwargs,
                     )
-                )
+                    for ex, dev, bucket in zip(executors, devices, buckets)
+                ]
+                results = [res for fut in futures for res in fut.result()]
+            finally:
+                for ex in executors:
+                    ex.shutdown(wait=True, cancel_futures=True)
 
-            combined = pd.concat(collected, ignore_index=True)
-            combined.to_parquet(outdir / PREDICTIONS_FILENAME, index=False)
-            print("combined predictions:", combined.shape)
-        finally:
-            if not keep_intermediates:
-                shutil.rmtree(tmp_root, ignore_errors=True)
+        # back to the order of the groups, identical to the sequential run
+        collected = [df for _, df in sorted(results, key=lambda r: r[0])]
+
+        combined = pd.concat(collected, ignore_index=True)
+        combined.to_parquet(outdir / PREDICTIONS_FILENAME, index=False)
+        print("combined predictions:", combined.shape)
+    finally:
+        if not keep_intermediates:
+            shutil.rmtree(tmp_root, ignore_errors=True)
 
     return combined
