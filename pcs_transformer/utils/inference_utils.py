@@ -12,9 +12,11 @@ Author: Ayla Schröder
 
 import shutil
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterable
 
+import datasets
 import numpy as np
 import pandas as pd
 import torch
@@ -28,6 +30,37 @@ from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
 
 PREDICTIONS_FILENAME = "predictions_post_pid_calibration.parquet"
+
+
+@contextmanager
+def _hf_offline():
+    """Temporarily put HF `datasets` into offline mode.
+
+    All data here is local parquet, but every ChargeStateDataset() otherwise sends a hub request
+    (download-count ping, ~0.1 s each). Restores the previous setting on exit.
+
+    Author: Ayla Schröder
+    """
+    previous = datasets.config.HF_HUB_OFFLINE
+    datasets.config.HF_HUB_OFFLINE = True
+    try:
+        yield
+    finally:
+        datasets.config.HF_HUB_OFFLINE = previous
+
+
+def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
+    """Tensor (n_seq, ...) -> content for one DataFrame column, without .tolist()'s Python float per element.
+
+    1D -> the numpy array itself; 2D -> list of 1D row views (pandas doesn't take 2D arrays as a column).
+    float32 is upcast to float64, matching the values & dtype .tolist() used to produce.
+
+    Author: Ayla Schröder
+    """
+    arr = t.cpu().numpy()
+    if arr.dtype == np.float32:
+        arr = arr.astype(np.float64)
+    return arr if arr.ndim == 1 else list(arr)
 
 
 def model_inference(
@@ -172,24 +205,24 @@ def model_inference(
             entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
             losses.append(loss)
 
+    logits_all = torch.cat(logits_predictions_vector)
+
     joined_predictions_per_seq = {
         # 1D tensor to numpy - first need to move to CPU: PyTorch tensors stored on a GPU aren't compatible with NumPy
         "loss": torch.cat(losses).cpu().detach().numpy(),
         # inference predictions
-        "predicted_vector_logits": torch.cat(logits_predictions_vector).cpu().numpy().tolist(),
-        "predicted_vector_softmax": torch.cat(softmax_predictions_vector).cpu().numpy().tolist(),
-        "predicted_vector_entmax15": torch.cat(entmax_predictions_vector).cpu().numpy().tolist(),
+        "predicted_vector_logits": _as_per_seq_column(logits_all),
+        "predicted_vector_softmax": _as_per_seq_column(torch.cat(softmax_predictions_vector)),
+        "predicted_vector_entmax15": _as_per_seq_column(torch.cat(entmax_predictions_vector)),
         # true labels
-        label_column: torch.cat(label_vectors).cpu().numpy().tolist(),
+        label_column: _as_per_seq_column(torch.cat(label_vectors)),
     }
     # other information from dataset_columns_to_keep
     for col in dataset_columns_to_keep:
         joined_predictions_per_seq[col] = hugg_dataset["test"][col]
 
     # also annotate dominant CS; +1 is needed, cause cs starts at 1, index is 0-based
-    joined_predictions_per_seq["predicted_dom_cs"] = (
-        np.argmax(torch.cat(logits_predictions_vector).cpu().numpy(), axis=1) + 1
-    )
+    joined_predictions_per_seq["predicted_dom_cs"] = torch.argmax(logits_all, dim=1).cpu().numpy() + 1
 
     return joined_predictions_per_seq
 
@@ -376,47 +409,49 @@ def run_inference(
     tmp_root = outdir / f"_tmp_run_inference_{uuid.uuid4().hex[:8]}"
     tmp_root.mkdir()
 
-    try:
-        groups = list(orig_df.groupby(group_cols, sort=True))
-        collected = []
-        for counter, (group_key, group_df) in enumerate(groups, start=1):
-            group_name = "_".join(str(k) for k in (group_key if isinstance(group_key, tuple) else (group_key,)))
-            print(f"[{counter}/{len(groups)}] {group_name}: {group_df.shape}")
+    # HF datasets pings the hub for every ChargeStateDataset(); the data is local, so don't
+    with _hf_offline():
+        try:
+            groups = list(orig_df.groupby(group_cols, sort=True))
+            collected = []
+            for counter, (group_key, group_df) in enumerate(groups, start=1):
+                group_name = "_".join(str(k) for k in (group_key if isinstance(group_key, tuple) else (group_key,)))
+                print(f"[{counter}/{len(groups)}] {group_name}: {group_df.shape}")
 
-            group_tmp_dir = tmp_root / group_name
-            group_tmp_dir.mkdir()
+                group_tmp_dir = tmp_root / group_name
+                group_tmp_dir.mkdir()
 
-            best_pid, best_pxd_id = pid_calibration(
-                model=model,
-                config=config,
-                outdir=group_tmp_dir,
-                orig_df=group_df,
-                pids_known_to_model_map=pids_known_to_model_map,
-                mean_rid_embedding=mean_rid_embedding,
-                random_state=random_state,
-                calibration_batch_size=calibration_batch_size,
-                criterion=criterion,
-            )
-            print("RUNNING INFERENCE WITH PID:", best_pid, "and PXD_id:", best_pxd_id)
-
-            collected.append(
-                _infer_group(
+                best_pid, best_pxd_id = pid_calibration(
                     model=model,
                     config=config,
-                    tmp_dir=group_tmp_dir,
-                    group_df=group_df,
-                    best_pid=best_pid,
+                    outdir=group_tmp_dir,
+                    orig_df=group_df,
+                    pids_known_to_model_map=pids_known_to_model_map,
                     mean_rid_embedding=mean_rid_embedding,
+                    random_state=random_state,
+                    calibration_batch_size=calibration_batch_size,
                     criterion=criterion,
-                    inference_batch_size=inference_batch_size,
                 )
-            )
+                print("RUNNING INFERENCE WITH PID:", best_pid, "and PXD_id:", best_pxd_id)
 
-        combined = pd.concat(collected, ignore_index=True)
-        combined.to_parquet(outdir / PREDICTIONS_FILENAME, index=False)
-        print("combined predictions:", combined.shape)
-    finally:
-        if not keep_intermediates:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+                collected.append(
+                    _infer_group(
+                        model=model,
+                        config=config,
+                        tmp_dir=group_tmp_dir,
+                        group_df=group_df,
+                        best_pid=best_pid,
+                        mean_rid_embedding=mean_rid_embedding,
+                        criterion=criterion,
+                        inference_batch_size=inference_batch_size,
+                    )
+                )
+
+            combined = pd.concat(collected, ignore_index=True)
+            combined.to_parquet(outdir / PREDICTIONS_FILENAME, index=False)
+            print("combined predictions:", combined.shape)
+        finally:
+            if not keep_intermediates:
+                shutil.rmtree(tmp_root, ignore_errors=True)
 
     return combined

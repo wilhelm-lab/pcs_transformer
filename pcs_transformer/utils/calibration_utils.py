@@ -222,7 +222,6 @@ def pid_calibration(
                 {
                     "loss": loss.cpu().numpy(),
                     "predicted_dom_cs": predicted_dom_cs,
-                    "predicted_vector_logits": charge_prediction.detach().cpu().numpy().tolist(),
                     "orig_PXD_id": _tile_kept_column("orig_PXD_id"),
                     "orig_PXD_id_int_categ": _tile_kept_column("orig_PXD_id_int_categ"),
                     "modified_sequence": _tile_kept_column("modified_sequence"),
@@ -232,6 +231,9 @@ def pid_calibration(
                     "inference_pid": np.repeat(candidate_pid_values, chunk_size),
                 }
             )
+            if save_intermediates:
+                # only for the debug table; .tolist() on 1 row per (sequence, candidate PID) is slow
+                batch_df["predicted_vector_logits"] = charge_prediction.detach().cpu().numpy().tolist()
             collect_all_preds.append(batch_df)
 
     # combine all full inference tables (no aggregation)
