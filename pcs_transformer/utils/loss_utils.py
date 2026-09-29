@@ -109,18 +109,20 @@ def calc_loss(
         multimodal_weighting (bool): whether to up-weight multimodal samples
         max_weight (float): cap for multimodal weights
         return_trimmed (bool): whether to return trimmed samples
-        sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length)
+        sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length),
+            only needed for logging in case of return_trimmed = True
 
     Returns:
         torch.Tensor:
-            scalar loss
+            Generally, returnes loss values as defined via parameter `reduction` during instantiaiton of loss criterion.
+            But when either loss_percentile_excl_from_mean is not None and/or multimodal_weighting is used,
+            returns mean loss instead.
         trimmed : dict | None
             Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author: Ayla Schröder
     """
 
-    # --- compute per-sample loss ---
     if isinstance(criterion, nn.CrossEntropyLoss):
         class_indices = torch.argmax(label, dim=1)
         loss = criterion(prediction, class_indices)
@@ -131,6 +133,9 @@ def calc_loss(
 
     if needs_per_sample and criterion.reduction != "none":
         raise ValueError("Trimming and/or weighting require criterion.reduction == 'none'.")
+
+    if loss_percentile_excl_from_mean is not None or multimodal_weighting:
+        print("Trimming and/or weighting results in return of mean loss, independent of value of criterion.reduction!")
 
     # optional trimming (based on RAW loss)
     trimmed = None
@@ -167,9 +172,9 @@ def calc_loss(
         # equivalent to mean per batch
         return (weights * loss).sum(), trimmed
 
-    # no weighting
-    final_loss = loss.mean() if ((loss.ndim > 0) and (criterion.reduction == "mean")) else loss
-
-    # TODO fix the behaviour regarding returning of averaged or non-averaged loss!
-
-    return final_loss, trimmed
+    if loss_percentile_excl_from_mean is not None:
+        # no weighting, but trimming (e.g. during dom. CS training) -> return mean per batch
+        return loss.mean(), trimmed
+    else:
+        # neither weighting nor trimming -> return loss as indicated by criterion.reduction
+        return loss, None
