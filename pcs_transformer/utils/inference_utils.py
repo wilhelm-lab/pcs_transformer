@@ -30,7 +30,7 @@ from entmax import entmax15
 from .._worker_init import silent_import_utils
 from .calibration_utils import load_known_pid_map, pid_calibration
 from .config_utils import dataset_kwargs_from_config
-from .loss_utils import calc_loss, initialize_loss_criterion
+from .loss_utils import initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
 
@@ -77,22 +77,18 @@ def model_inference(
     pcs_transformer_encoder: torch.nn.Module,
     hugg_dataset: object,
     device: torch.device,
-    criterion: torch.nn.Module,
     seq_column: str,
     label_column: str,
     meta_feature_names: Iterable,
     dataset_columns_to_keep: Iterable,
     best_dense_meta: torch.Tensor | None = None,
 ) -> dict:
-    """Model inference on e.g. test or validation set. Inference only, no evaluation metrics.
+    """Pure model inference/prediction, for application on e.g. test or validation set.
 
     Args:
         pcs_transformer_encoder (torch.nn.Module): Transformer model for protein charge state prediction.
         hugg_dataset (object): dlomix Charge Dataset object containing the data as 'test_data_source'.
         device (torch.device): device for model inference.
-        criterion (torch.nn.Module): loss function used to get the per-sequence loss; must be
-            initialized with reduction="none". The loss is computed over the whole dataset, without
-            loss trimming and without weighting.
         seq_column (str): column name for the sequence information.
         label_column (str): column name for the label information.
         meta_feature_names (Iterable): list of metadata feature names.
@@ -104,7 +100,7 @@ def model_inference(
             dataset; if given, bypasses the categorical/scalar metadata embedding path.
 
     Returns:
-        dict: per sequence: "loss", "predicted_vector_logits", "predicted_vector_softmax",
+        dict: per sequence: "predicted_vector_logits", "predicted_vector_softmax",
             "predicted_vector_entmax15", the label (key: label_column), all dataset_columns_to_keep
             and "predicted_dom_cs" (1-based).
 
@@ -117,7 +113,6 @@ def model_inference(
     softmax_predictions_vector = []
     entmax_predictions_vector = []
     label_vectors = []
-    losses = []
 
     if "mean_RID_embedding" in dataset_columns_to_keep:
         rid_embed_whole = hugg_dataset["test"]["mean_RID_embedding"]
@@ -201,38 +196,25 @@ def model_inference(
                     provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(batch_size, -1),
                 )
 
-            # loss: 1 value per sequence, no loss trimming, no loss weighting
-            loss, _ = calc_loss(
-                charge_prediction,
-                label,
-                criterion,
-                loss_percentile_excl_from_mean=None,
-                multimodal_weighting=False,
-            )
-
             logits_predictions_vector.append(charge_prediction)
             softmax_predictions_vector.append(torch.nn.functional.softmax(charge_prediction, dim=-1))
             entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
-            losses.append(loss)
 
     logits_all = torch.cat(logits_predictions_vector)
 
     joined_predictions_per_seq = {
-        # 1D tensor to numpy - first need to move to CPU: PyTorch tensors stored on a GPU aren't compatible with NumPy
-        "loss": torch.cat(losses).cpu().detach().numpy(),
         # inference predictions
         "predicted_vector_logits": _as_per_seq_column(logits_all),
         "predicted_vector_softmax": _as_per_seq_column(torch.cat(softmax_predictions_vector)),
         "predicted_vector_entmax15": _as_per_seq_column(torch.cat(entmax_predictions_vector)),
+        # +1 is needed, cause cs starts at 1, index is 0-based
+        "predicted_dom_cs": torch.argmax(logits_all, dim=1).cpu().numpy() + 1,
         # true labels
         label_column: _as_per_seq_column(torch.cat(label_vectors)),
     }
     # other information from dataset_columns_to_keep
     for col in dataset_columns_to_keep:
         joined_predictions_per_seq[col] = hugg_dataset["test"][col]
-
-    # also annotate dominant CS; +1 is needed, cause cs starts at 1, index is 0-based
-    joined_predictions_per_seq["predicted_dom_cs"] = torch.argmax(logits_all, dim=1).cpu().numpy() + 1
 
     return joined_predictions_per_seq
 
@@ -305,7 +287,6 @@ def _infer_group(
             pcs_transformer_encoder=model,
             hugg_dataset=dataloader,
             device=device,
-            criterion=criterion,
             seq_column=dataset_kwargs["sequence_column"],
             label_column=label_column,
             meta_feature_names=dataset_kwargs["model_features"],
@@ -329,6 +310,8 @@ def _infer_group(
             ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
             axis=1,
         )
+    # elif config["model"]["model_flavour"] == "dominant":
+    # TODO implement equivalently
 
     return predictions
 
