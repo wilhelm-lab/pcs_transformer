@@ -204,13 +204,11 @@ def pid_calibration(
                 list_of_categorical_meta_tensors=categorical_metadata_tensors,
                 provided_cat_meta_embedding={rid_feature_index: tiled_rid_embed},
             )
-            # loss: 1 value per sequence, no loss trimming, no loss weighting
+            # 1 loss value per sequence, no trimming, no weighting
             loss, _ = calc_loss(
                 charge_prediction,
                 tiled_label,
                 criterion,
-                loss_percentile_excl_from_mean=None,
-                multimodal_weighting=False,
             )
 
             predicted_dom_cs = torch.argmax(charge_prediction, dim=1).cpu().numpy() + 1

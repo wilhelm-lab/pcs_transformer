@@ -1,8 +1,7 @@
 """Pytorch model inference functionality
 
 Two levels:
-* model_inference(): run a trained model on one dlomix ChargeStateDataset -> per-sequence table
-  (predictions & loss).
+* model_inference(): run a trained model on one dlomix ChargeStateDataset -> per-sequence table w/ predictions.
 * run_inference(): PID calibration + inference for a whole table of (holdout) datasets whose true
   PXD_id (project ID) & raw file ID is unknown to the trained model. Collects all groups in ONE per-sequence table.
   Evaluation of that table happens outside, see evaluation_utils.evaluate_predictions_per_group().
@@ -71,93 +70,6 @@ def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
     if arr.dtype == np.float32:
         arr = arr.astype(np.float64)
     return arr if arr.ndim == 1 else list(arr)
-
-
-def _forward_and_score_batch(
-    pcs_transformer_encoder: torch.nn.Module,
-    seq: torch.Tensor,
-    label: torch.Tensor,
-    device: torch.device,
-    criterion: torch.nn.Module,
-    scalar_metadata_tensors: Iterable | None,
-    categorical_metadata_tensors: Iterable | None,
-    provided_cat_meta_embedding: dict | None,
-    best_dense_meta: torch.Tensor | None,
-    metric_list: Iterable | None,
-    eval_metrics_per_seq: dict,
-) -> tuple:
-    """Run one forward pass + loss/metric scoring on an already-assembled batch.
-
-    Factored out of model_inference()'s per-batch loop so callers that build batches without
-    going through a dlomix ChargeStateDataset (e.g. calibration_utils.pid_calibration()'s
-    candidate-PID tiling) can reuse the exact same forward/loss/metric logic instead of
-    duplicating it.
-
-    Args:
-        pcs_transformer_encoder (torch.nn.Module): trained model.
-        seq (torch.Tensor): token ids, shape (batch_size, seq_length), already on device.
-        label (torch.Tensor): labels, batch dim matching seq, already on device.
-        device (torch.device): device the model/tensors live on.
-        criterion (torch.nn.Module): loss function (reduction="none" expected).
-        scalar_metadata_tensors (Iterable, optional): see
-            PrecursorChargeStateTransformerEncoder.forward.
-        categorical_metadata_tensors (Iterable, optional): see
-            PrecursorChargeStateTransformerEncoder.forward.
-        provided_cat_meta_embedding (dict, optional): see
-            PrecursorChargeStateTransformerEncoder.forward.
-        best_dense_meta (torch.Tensor, optional): fused metadata representation shared by the
-            whole batch; if given, bypasses the categorical/scalar embedding path entirely.
-        metric_list (Iterable, optional): additional per-sequence metrics to compute.
-        eval_metrics_per_seq (dict): dict of lists to append this batch's per-sequence "loss"
-            (and any metric in metric_list) tensors to, in place.
-
-    Returns:
-        tuple: (charge_prediction, softmax_pred, entmax_pred, eval_metrics_per_seq) - logits,
-            softmax & entmax15 predictions for the batch, and the (mutated) eval_metrics_per_seq.
-
-    Author: Ayla Schröder
-    """
-    if best_dense_meta is None:
-        charge_prediction = pcs_transformer_encoder(
-            src=seq,
-            list_of_scalar_meta_tensors=scalar_metadata_tensors,
-            list_of_categorical_meta_tensors=categorical_metadata_tensors,
-            provided_cat_meta_embedding=provided_cat_meta_embedding
-            if provided_cat_meta_embedding is not None
-            and len(provided_cat_meta_embedding) > 0
-            else None,
-        )
-    else:
-        batch_size = seq.shape[0]
-        charge_prediction = pcs_transformer_encoder(
-            src=seq,
-            provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(batch_size, -1),
-        )
-
-    softmax_pred = torch.nn.functional.softmax(charge_prediction, dim=-1)
-    entmax_pred = entmax15(charge_prediction, dim=-1)
-
-    # loss: 1 value per sequence;
-    # * always return the WHOLE loss distribution (no loss trimming)
-    # * no loss weighting during inference
-    loss, _ = calc_loss(
-        charge_prediction,
-        label,
-        criterion,
-        loss_percentile_excl_from_mean=None,
-        multimodal_weighting=False,
-    )
-    eval_metrics_per_seq["loss"].append(loss)
-
-    if metric_list is not None:
-        eval_metrics_per_seq = apply_eval_metrics_per_seq(
-            predicted_label=charge_prediction,
-            actual_label=label,
-            eval_metrics_per_seq=eval_metrics_per_seq,
-            device=device,
-        )
-
-    return charge_prediction, softmax_pred, entmax_pred, eval_metrics_per_seq
 
 
 def model_inference(
@@ -313,7 +225,6 @@ def _infer_group(
     group_df: pd.DataFrame,
     best_pid: int,
     mean_rid_embedding: np.ndarray,
-    criterion: torch.nn.Module,
     inference_batch_size: int,
 ) -> pd.DataFrame:
     """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID.
@@ -325,7 +236,6 @@ def _infer_group(
         group_df (pd.DataFrame): peptides & labels of the group.
         best_pid (int): calibrated PXD_id_int_categ to use.
         mean_rid_embedding (np.ndarray): mean RID embedding, stand-in for the unknown raw file.
-        criterion (torch.nn.Module): loss with reduction="none".
         inference_batch_size (int): batch size of the inference ChargeStateDataset.
 
     Returns:
@@ -462,7 +372,6 @@ def _process_groups(
                     group_df=group_df,
                     best_pid=best_pid,
                     mean_rid_embedding=mean_rid_embedding,
-                    criterion=criterion,
                     inference_batch_size=inference_batch_size,
                 ),
             )
@@ -554,13 +463,11 @@ def run_inference(
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
-            loss, PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, inference_pid,
+            PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, inference_pid,
             predicted_dom_cs (1-based). Additionally for CSD (flavour "relative"): csd_vector
             (label) and csd_prediction (entmax15-normalized prediction, probability space).
             PXD_id & raw_file_int_categ are the original identifiers of the input data;
             inference_pid is the calibrated PXD_id_int_categ.
-            "loss" is the loss function defined in the config (e.g. CRPS for CSD, cross entropy for
-            dominant CS), per sequence, without loss trimming or weighting.
 
     Author: Ayla Schröder
     """
@@ -583,7 +490,7 @@ def run_inference(
     mean_rid_embedding = compute_mean_categorical_embedding(model, rid_index)
     pids_known_to_model_map = load_known_pid_map(config)
 
-    # same criterion as during training, but per sequence (reduction="none")
+    # same criterion as during training, but per sequence (reduction="none"), needed for PID calibration
     # (no "loss" section in the config -> loss_method None: default loss of the model flavour)
     loss_config = config.get("loss", {})
     criterion = initialize_loss_criterion(

@@ -20,7 +20,7 @@ from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
     global_multiclass_classification_eval_metrices,
 )
-from .loss_utils import calc_loss
+from .loss_utils import calc_mean_loss
 
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
@@ -398,7 +398,7 @@ def train_one_epoch(
             list_of_categorical_meta_tensors=cat_meta,
         )
 
-        train_loss, trimmed = calc_loss(
+        train_loss, trimmed = calc_mean_loss(
             prediction=prediction,
             label=train_label,
             criterion=criterion,
@@ -409,7 +409,7 @@ def train_one_epoch(
         )
         trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
-        train_loss.backward()  # torch.ones_like(train_loss) # not needed for scalar loss
+        train_loss.backward()
         optimizer.step()
 
         train_step_count += len(train_seq)
@@ -477,7 +477,7 @@ def validate_one_epoch(
                 list_of_categorical_meta_tensors=cat_meta,
             )
 
-            val_loss, trimmed = calc_loss(
+            val_loss, trimmed = calc_mean_loss(
                 prediction=val_prediction,
                 label=val_label,
                 criterion=criterion,

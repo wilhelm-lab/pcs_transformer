@@ -3,6 +3,8 @@
 Author: Ayla Schröder
 """
 
+from typing import Tuple
+
 import torch
 import torch.nn as nn
 
@@ -92,14 +94,44 @@ def calc_loss(
     prediction: torch.Tensor,
     label: torch.Tensor,
     criterion: torch.nn.Module,
+) -> torch.Tensor:
+    """
+    Calculate loss, returns loss either per sequence or aggregated, as defined via parameter `reduction` during
+    instantiaiton of loss criterion.
+
+    Args:
+        prediction (torch.Tensor): shape (batch_size, nr_of_charge_states)
+        label (torch.Tensor): PMF labels, same shape as prediction
+        criterion (torch.nn.Module): loss function
+
+    Returns:
+        torch.Tensor:
+            Loss value(s) as defined via parameter `reduction` during instantiaiton of loss criterion.
+
+    Author: Ayla Schröder
+    """
+    if isinstance(criterion, nn.CrossEntropyLoss):
+        class_indices = torch.argmax(label, dim=1)
+        loss = criterion(prediction, class_indices)
+    else:
+        loss = criterion(prediction, label)
+
+    return loss
+
+
+def calc_mean_loss(
+    prediction: torch.Tensor,
+    label: torch.Tensor,
+    criterion: torch.nn.Module,
     loss_percentile_excl_from_mean: float | None = None,
     multimodal_weighting: bool = False,
     max_weight: float = 4.0,
     return_trimmed: bool = False,
     sample_sequences: torch.Tensor | None = None,
-) -> torch.Tensor:
+) -> Tuple[torch.Tensor, dict]:
     """
-    Calculate loss with optional percentile trimming and optional multimodality weighting.
+    Calculate mean loss with optional percentile trimming and optional multimodality weighting.
+    Both of these cases require the loss criterion to be instantiated with parameter `reduction` = "none".
 
     Args:
         prediction (torch.Tensor): shape (batch_size, nr_of_charge_states)
@@ -114,20 +146,14 @@ def calc_loss(
 
     Returns:
         torch.Tensor:
-            Generally, returnes loss values as defined via parameter `reduction` during instantiaiton of loss criterion.
-            But when either loss_percentile_excl_from_mean is not None and/or multimodal_weighting is used,
-            returns mean loss instead.
+            mean loss
         trimmed : dict | None
             Dict with keys: prediction, label, loss (only if return_trimmed=True)
 
     Author: Ayla Schröder
     """
-
-    if isinstance(criterion, nn.CrossEntropyLoss):
-        class_indices = torch.argmax(label, dim=1)
-        loss = criterion(prediction, class_indices)
-    else:
-        loss = criterion(prediction, label)
+    # aggretation status depends on `reduction` parameter
+    loss = calc_loss(prediction, label, criterion)
 
     needs_per_sample = loss_percentile_excl_from_mean is not None or multimodal_weighting
 
@@ -172,9 +198,5 @@ def calc_loss(
         # equivalent to mean per batch
         return (weights * loss).sum(), trimmed
 
-    if loss_percentile_excl_from_mean is not None:
-        # no weighting, but trimming (e.g. during dom. CS training) -> return mean per batch
-        return loss.mean(), trimmed
-    else:
-        # neither weighting nor trimming -> return loss as indicated by criterion.reduction
-        return loss, None
+    # no weighting, but trimming (e.g. during dom. CS training) OR neither
+    return loss.mean(), trimmed
