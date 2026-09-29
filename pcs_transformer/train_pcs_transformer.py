@@ -25,13 +25,13 @@ from tqdm.auto import tqdm
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
     EarlyStopper,
-    compute_epoch_metrics,
     get_data,
     initialize_loss_criterion,
     initialize_lr_scheduler,
     load_n_parse_config,
     model_summary_n_graph,
     save_checkpoint,
+    save_known_pids,
     train_one_epoch,
     validate_one_epoch,
 )
@@ -80,13 +80,13 @@ def train_val_pipeline(hyperparameters):
         # initialize loss criterion (either of choice or default per model flavour)
         if config.loss["loss_percentile_excl_from_mean"] is not None:
             print(
-                f"Loss criterion for training & validation will be initialized with reduction='none' to ignore the {config.loss['loss_percentile_excl_from_mean']} percentile worst predictions in the mean loss calculation per batch."
+                f"""Loss criterion for training & validation will be initialized with reduction='none' to ignore the
+                {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions in the
+                mean loss calculation per batch."""
             )
         # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
-            loss_name=config.loss["loss_method"]
-            if "loss_method" in config.loss
-            else None,
+            loss_name=config.loss["loss_method"] if "loss_method" in config.loss else None,
             loss_params=config.loss["loss_params"],
             model_flavour=config.model["model_flavour"],
         )
@@ -100,7 +100,26 @@ def train_val_pipeline(hyperparameters):
         wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
         eval_metrics_across_epochs = []
-        trimmed_rows = []
+        trimmed_dir = Path(config.general["output_dir"]) / "trimmed_cases"
+
+        def save_trimmed(trimmed, split, epoch):
+            """write the trimmed samples of one epoch right away"""
+            if trimmed is None:
+                return
+
+            trimmed_dir.mkdir(parents=True, exist_ok=True)
+            pd.DataFrame(
+                {
+                    "batch_nr": trimmed["batch_nr"].numpy(),
+                    "prediction": list(trimmed["prediction"].numpy()),
+                    "label": list(trimmed["label"].numpy()),
+                    "loss": trimmed["loss"].numpy(),
+                    "sequence": list(trimmed["sequence"].numpy()) if trimmed["sequence"] is not None else None,
+                }
+            ).to_parquet(trimmed_dir / f"{split}_split_epoch{epoch}.parquet", index=False)
+
+        # optional in the config, no trimmed samples are collected/saved if missing
+        return_trimmed = config.loss.get("return_trimmed", False)
 
         for epoch in tqdm(range(config.training["number_of_epochs"])):
             # Train
@@ -110,9 +129,7 @@ def train_val_pipeline(hyperparameters):
                 data_column_kwargs=config.shared_of_data_n_training,
                 optimizer=optimizer,
                 criterion=criterion,
-                loss_percentile_excl_from_mean=config.loss[
-                    "loss_percentile_excl_from_mean"
-                ],
+                loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
                 # only relevant for the "relative" (CSD) model flavour; defaults to False
                 # (matching calc_loss()'s own default) so other flavours don't need to set it
                 multimodal_weighting=config.loss.get("multimodal_weighting", False),
@@ -120,78 +137,51 @@ def train_val_pipeline(hyperparameters):
                 training_kwargs=config.training,
                 device=device,
                 train_step_count_start=train_step_count,
-                return_trimmed=config.loss["return_trimmed"],
+                return_trimmed=return_trimmed,
             )
-            if trimmed_train is not None:
-                n = trimmed_train["loss"].shape[0]
-                for i in range(n):
-                    trimmed_rows.append(
-                        {
-                            "split": "train",
-                            "epoch": epoch,
-                            "batch_nr": trimmed_train["batch_nr"],
-                            "prediction": trimmed_train["prediction"][i].tolist(),
-                            "label": trimmed_train["label"][i].tolist(),
-                            "loss": float(trimmed_train["loss"][i].item()),
-                            "sequence": (
-                                trimmed_train["sequence"][i].tolist()
-                                if trimmed_train["sequence"] is not None
-                                else None
-                            ),
-                        }
-                    )
+            save_trimmed(trimmed_train, "train", epoch)
 
             # Validate
-            val_loss_sum, eval_metrics_per_batch, trimmed_val = validate_one_epoch(
+            (
+                val_loss_sum,
+                eval_metrics_per_batch,
+                trimmed_val,
+                dom_cs_mcc,
+            ) = validate_one_epoch(
                 model=pcs_transformer_encoder,
                 val_loader=data.tensor_val_data,
                 data_column_kwargs=config.shared_of_data_n_training,
                 criterion=criterion,
-                loss_percentile_excl_from_mean=config.loss[
-                    "loss_percentile_excl_from_mean"
-                ],
+                loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
                 # only relevant for the "relative" (CSD) model flavour; defaults to False
                 # (matching calc_loss()'s own default) so other flavours don't need to set it
                 multimodal_weighting=config.loss.get("multimodal_weighting", False),
                 training_kwargs=config.training,
                 device=device,
-                return_trimmed=config.loss["return_trimmed"],
+                num_charges=config.model["num_charges"],
+                return_trimmed=return_trimmed,
             )
-            if trimmed_val is not None:
-                n = trimmed_val["loss"].shape[0]
-                for i in range(n):
-                    trimmed_rows.append(
-                        {
-                            "split": "val",
-                            "epoch": epoch,
-                            "batch_nr": trimmed_val["batch_nr"],
-                            "prediction": trimmed_val["prediction"][i].tolist(),
-                            "label": trimmed_val["label"][i].tolist(),
-                            "loss": float(trimmed_val["loss"][i].item()),
-                            "sequence": (
-                                trimmed_val["sequence"][i].tolist()
-                                if trimmed_val["sequence"] is not None
-                                else None
-                            ),
-                        }
-                    )
+            save_trimmed(trimmed_val, "val", epoch)
 
             # Aggregate metrics
-            eval_metrics_per_epoch = compute_epoch_metrics(
-                train_loss_sum,
-                val_loss_sum,
-                train_loader_len=len(data.tensor_train_data),
-                val_loader_len=len(data.tensor_val_data),
-                eval_metrics_per_batch=eval_metrics_per_batch,
-            )
+            # per-batch sums -> per-epoch averages
+            train_loader_len = len(data.tensor_train_data)
+            val_loader_len = len(data.tensor_val_data)
+            eval_metrics_per_epoch = {
+                "train_loss": train_loss_sum / train_loader_len,
+                "val_loss": val_loss_sum / val_loader_len,
+            }
+            # other metrics were accumulated over validation batches
+            for key, val in eval_metrics_per_batch.items():
+                eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+            # already a value across the whole validation set
+            eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch
 
             # Scheduler step for ReduceLROnPlateau
             if config.training["lr_scheduler"] == "ReduceLROnPlateau":
                 scheduler.step(eval_metrics_per_epoch["val_loss"])
-                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[
-                    0
-                ]["lr"]
+                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0]["lr"]
 
             wandb.log(eval_metrics_per_epoch)
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
@@ -227,14 +217,6 @@ def train_val_pipeline(hyperparameters):
         #     eval_metrics_df=eval_metrics_df, outdir=Path(config.general["output_dir"])
         # )
 
-        # save trimmed samples info if any
-        if len(trimmed_rows) > 0:
-            trimmed_df = pd.DataFrame(trimmed_rows)
-            trimmed_df.to_parquet(
-                Path(config.general["output_dir"]) / "trimmed_cases.parquet",
-                index=False,
-            )
-
         # save the models state_dict (contains all the weights and biases of the model) - recommended approach:
         torch.save(
             pcs_transformer_encoder.state_dict(),
@@ -264,13 +246,9 @@ if __name__ == "__main__":
     torch.cuda.manual_seed_all(hash("so runs are repeatable") % 2**32 - 1)
 
     # Device configuration
-    print(
-        "GPU available:", torch.cuda.is_available()
-    )  # Should return True if CUDA is available
+    print("GPU available:", torch.cuda.is_available())  # Should return True if CUDA is available
     if torch.cuda.is_available():
-        print(
-            "available GPU name", torch.cuda.get_device_name(0)
-        )  # Should return the name of the GPU
+        print("available GPU name", torch.cuda.get_device_name(0))  # Should return the name of the GPU
     device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
     print(f"device used for this run: {device}")
 
@@ -283,9 +261,12 @@ if __name__ == "__main__":
     verbose = config["general"]["verbose"]
 
     # save updated version of config as a copy
-    file = open(Path(config["general"]["output_dir"]) / f"config_updated.yaml", "w")
+    file = open(Path(config["general"]["output_dir"]) / "config_updated.yaml", "w")
     yaml.dump(config, file)
     file.close()
+
+    # save the projects (PIDs) known to the model, needed later for PID calibration of unseen data
+    save_known_pids(config)
 
     # actual model training & validation
     train_val_pipeline(hyperparameters=config)

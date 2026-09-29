@@ -1,4 +1,4 @@
-"""Utility functions for loading a trained PrecursorChargeStateTransformerEncoder and inspecting
+"""Utility functions for loading a trained PrecursorChargeStateTransformerEncoder, inspecting
 its metadata embeddings.
 
 Author: Ayla Schröder
@@ -56,9 +56,7 @@ def load_model(
     return model
 
 
-def compute_mean_categorical_embedding(
-    model: torch.nn.Module, feature_index: int
-) -> np.ndarray:
+def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: int) -> np.ndarray:
     """Compute the mean embedding (across all learned categories) for one categorical metadata
     feature of a trained model.
 

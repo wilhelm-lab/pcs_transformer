@@ -32,6 +32,8 @@ def load_n_parse_config(config_path: str) -> dict:
         config_path (Path): path to the yaml config file.
     Returns:
         config (dict): loaded and parsed config as nested dict.
+
+    Author: Ayla Schröder
     """
 
     # load config
@@ -41,8 +43,16 @@ def load_n_parse_config(config_path: str) -> dict:
         except yaml.YAMLError as exc:
             print(exc)
 
+    print(f"MODEL FLAVOUR: {config['model'].get('model_flavour')}")
+
+    if config["model"].get("model_flavour") == "observed":
+        raise NotImplementedError(
+            "model_flavour 'observed' is only partially implemented (final activation & loss exist, but metrics, "
+            "PID calibration and inference are not) - not usable yet."
+        )
+
     # this is added for later tracking & reconstruction purposes
-    if not "script_path" in config["general"]:
+    if "script_path" not in config["general"]:
         config["general"]["script_path"] = Path(__file__)
 
     # backwards compatibility: configs from before the shared_of_data_n_training split
@@ -64,33 +74,23 @@ def load_n_parse_config(config_path: str) -> dict:
     if config["model"]["categorical_meta_feat_nr_cat"] == "None":
         config["model"]["categorical_meta_feat_nr_cat"] = None
 
-    config["model"]["metadata_embedding_dim"] = int(
-        config["model"]["metadata_embedding_dim"]
-    )
+    config["model"]["metadata_embedding_dim"] = int(config["model"]["metadata_embedding_dim"])
 
     if config["model"]["meta_integration_way"] == "None":
         config["model"]["meta_integration_way"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
     if vocab_param == "PTMS_ALPHABET":
-        config["shared_of_data_n_model"][
-            "alphabet"
-        ] = PTMS_ALPHABET  # the dlomix constant
+        config["shared_of_data_n_model"]["alphabet"] = PTMS_ALPHABET  # the dlomix constant
     elif vocab_param == "ALPHABET_UNMOD":
-        config["shared_of_data_n_model"][
-            "alphabet"
-        ] = ALPHABET_UNMOD  # the dlomix constant
+        config["shared_of_data_n_model"]["alphabet"] = ALPHABET_UNMOD  # the dlomix constant
     elif vocab_param == "ALPHABET_NAIVE_MODS":
-        config["shared_of_data_n_model"][
-            "alphabet"
-        ] = ALPHABET_NAIVE_MODS  # the dlomix constant
+        config["shared_of_data_n_model"]["alphabet"] = ALPHABET_NAIVE_MODS  # the dlomix constant
     elif isinstance(vocab_param, dict):
         # self-defined alphabet provided --> dict can stay as it is, but print to make sure user knows
         print(f"self-defined alphabet provided: {vocab_param}")
     else:
-        raise ValueError(
-            f"can't handle provided value for parameter shared_of_data_n_model > alphabet {vocab_param}"
-        )
+        raise ValueError(f"can't handle provided value for parameter shared_of_data_n_model > alphabet {vocab_param}")
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
 
@@ -109,9 +109,7 @@ def load_n_parse_config(config_path: str) -> dict:
         if config["loss"]["loss_percentile_excl_from_mean"] == "None":
             config["loss"]["loss_percentile_excl_from_mean"] = None
         else:
-            config["loss"]["loss_percentile_excl_from_mean"] = float(
-                config["loss"]["loss_percentile_excl_from_mean"]
-            )
+            config["loss"]["loss_percentile_excl_from_mean"] = float(config["loss"]["loss_percentile_excl_from_mean"])
 
     return config
 
