@@ -110,7 +110,7 @@ loss:
         #combi_factor: 0.5
     loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
     return_trimmed: True
-    #multimodal_weighting: True   # only relevant for relative (CSD) case
+    multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
     number_of_epochs: 50          # usually ~ 100, at least 20 for PCS
     metric_list: None  #[
