@@ -73,6 +73,93 @@ def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
     return arr if arr.ndim == 1 else list(arr)
 
 
+def _forward_and_score_batch(
+    pcs_transformer_encoder: torch.nn.Module,
+    seq: torch.Tensor,
+    label: torch.Tensor,
+    device: torch.device,
+    criterion: torch.nn.Module,
+    scalar_metadata_tensors: Iterable | None,
+    categorical_metadata_tensors: Iterable | None,
+    provided_cat_meta_embedding: dict | None,
+    best_dense_meta: torch.Tensor | None,
+    metric_list: Iterable | None,
+    eval_metrics_per_seq: dict,
+) -> tuple:
+    """Run one forward pass + loss/metric scoring on an already-assembled batch.
+
+    Factored out of model_inference()'s per-batch loop so callers that build batches without
+    going through a dlomix ChargeStateDataset (e.g. calibration_utils.pid_calibration()'s
+    candidate-PID tiling) can reuse the exact same forward/loss/metric logic instead of
+    duplicating it.
+
+    Args:
+        pcs_transformer_encoder (torch.nn.Module): trained model.
+        seq (torch.Tensor): token ids, shape (batch_size, seq_length), already on device.
+        label (torch.Tensor): labels, batch dim matching seq, already on device.
+        device (torch.device): device the model/tensors live on.
+        criterion (torch.nn.Module): loss function (reduction="none" expected).
+        scalar_metadata_tensors (Iterable, optional): see
+            PrecursorChargeStateTransformerEncoder.forward.
+        categorical_metadata_tensors (Iterable, optional): see
+            PrecursorChargeStateTransformerEncoder.forward.
+        provided_cat_meta_embedding (dict, optional): see
+            PrecursorChargeStateTransformerEncoder.forward.
+        best_dense_meta (torch.Tensor, optional): fused metadata representation shared by the
+            whole batch; if given, bypasses the categorical/scalar embedding path entirely.
+        metric_list (Iterable, optional): additional per-sequence metrics to compute.
+        eval_metrics_per_seq (dict): dict of lists to append this batch's per-sequence "loss"
+            (and any metric in metric_list) tensors to, in place.
+
+    Returns:
+        tuple: (charge_prediction, softmax_pred, entmax_pred, eval_metrics_per_seq) - logits,
+            softmax & entmax15 predictions for the batch, and the (mutated) eval_metrics_per_seq.
+
+    Author: Ayla Schröder
+    """
+    if best_dense_meta is None:
+        charge_prediction = pcs_transformer_encoder(
+            src=seq,
+            list_of_scalar_meta_tensors=scalar_metadata_tensors,
+            list_of_categorical_meta_tensors=categorical_metadata_tensors,
+            provided_cat_meta_embedding=provided_cat_meta_embedding
+            if provided_cat_meta_embedding is not None
+            and len(provided_cat_meta_embedding) > 0
+            else None,
+        )
+    else:
+        batch_size = seq.shape[0]
+        charge_prediction = pcs_transformer_encoder(
+            src=seq,
+            provided_dense_metadata=best_dense_meta.unsqueeze(0).expand(batch_size, -1),
+        )
+
+    softmax_pred = torch.nn.functional.softmax(charge_prediction, dim=-1)
+    entmax_pred = entmax15(charge_prediction, dim=-1)
+
+    # loss: 1 value per sequence;
+    # * always return the WHOLE loss distribution (no loss trimming)
+    # * no loss weighting during inference
+    loss, _ = calc_loss(
+        charge_prediction,
+        label,
+        criterion,
+        loss_percentile_excl_from_mean=None,
+        multimodal_weighting=False,
+    )
+    eval_metrics_per_seq["loss"].append(loss)
+
+    if metric_list is not None:
+        eval_metrics_per_seq = apply_eval_metrics_per_seq(
+            predicted_label=charge_prediction,
+            actual_label=label,
+            eval_metrics_per_seq=eval_metrics_per_seq,
+            device=device,
+        )
+
+    return charge_prediction, softmax_pred, entmax_pred, eval_metrics_per_seq
+
+
 def model_inference(
     pcs_transformer_encoder: torch.nn.Module,
     hugg_dataset: object,
