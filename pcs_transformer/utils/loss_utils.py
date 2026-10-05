@@ -160,9 +160,6 @@ def calc_mean_loss(
     if needs_per_sample and criterion.reduction != "none":
         raise ValueError("Trimming and/or weighting require criterion.reduction == 'none'.")
 
-    if loss_percentile_excl_from_mean is not None or multimodal_weighting:
-        print("Trimming and/or weighting results in return of mean loss, independent of value of criterion.reduction!")
-
     # optional trimming (based on RAW loss)
     trimmed = None
     if loss_percentile_excl_from_mean is not None:

@@ -205,7 +205,7 @@ def pid_calibration(
                 provided_cat_meta_embedding={rid_feature_index: tiled_rid_embed},
             )
             # 1 loss value per sequence, no trimming, no weighting
-            loss, _ = calc_loss(
+            loss = calc_loss(
                 charge_prediction,
                 tiled_label,
                 criterion,
