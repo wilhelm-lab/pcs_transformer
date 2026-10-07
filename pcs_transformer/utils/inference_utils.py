@@ -13,7 +13,6 @@ import copy
 import multiprocessing
 import os
 import shutil
-import uuid
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -307,8 +306,14 @@ def _infer_group(
             ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
             axis=1,
         )
-    # elif config["model"]["model_flavour"] == "dominant":
-    # TODO implement equivalently
+    elif config["model"]["model_flavour"] == "dominant":
+        # dominant CS case: drop the unneeded columns
+        predictions = predictions.drop(
+            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", "mean_RID_embedding"],
+            axis=1,
+        )
+    else:
+        raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")
 
     return predictions
 
@@ -325,6 +330,7 @@ def _process_groups(
     random_state: int,
     calibration_batch_size: int,
     inference_batch_size: int,
+    keep_intermediates: bool = False,
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID calibration & inference for a list of groups, one after the other, on the device of `model`.
 
@@ -347,9 +353,9 @@ def _process_groups(
         print(f"[{group_pos + 1}/{n_groups}] {group_name}: {group_df.shape}")
 
         group_tmp_dir = tmp_root / group_name
-        group_tmp_dir.mkdir()
+        group_tmp_dir.mkdir(parents=True, exist_ok=True)
 
-        best_pid, best_pxd_id = pid_calibration(
+        best_pid, _ = pid_calibration(
             model=model,
             config=config,
             outdir=group_tmp_dir,
@@ -358,6 +364,7 @@ def _process_groups(
             mean_rid_embedding=mean_rid_embedding,
             random_state=random_state,
             calibration_batch_size=calibration_batch_size,
+            save_intermediates=keep_intermediates,
             criterion=criterion,
         )
         print(f"{group_name}: RUNNING INFERENCE WITH PID:", best_pid)
@@ -500,8 +507,8 @@ def run_inference(
     )
 
     # everything temporary lives in one private folder, which is the only thing deleted afterwards
-    tmp_root = outdir / f"_tmp_run_inference_{uuid.uuid4().hex[:8]}"
-    tmp_root.mkdir()
+    tmp_root = outdir / "_tmp_run_inference"
+    tmp_root.mkdir(parents=True, exist_ok=True)
 
     try:
         groups = list(orig_df.groupby(group_cols, sort=True))
@@ -521,6 +528,7 @@ def run_inference(
             random_state=random_state,
             calibration_batch_size=calibration_batch_size,
             inference_batch_size=inference_batch_size,
+            keep_intermediates=keep_intermediates,
         )
 
         n_workers = 1
