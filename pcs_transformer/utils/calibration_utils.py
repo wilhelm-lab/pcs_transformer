@@ -57,7 +57,6 @@ def pid_calibration(
     calibration_batch_size: int = 8192,
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
-    optimize_via: str = "max_mcc",
 ) -> tuple[int, str]:
     """Calibrate the best-matching PID for a dataset whose true PXD_id is unknown to the model.
 
@@ -92,8 +91,6 @@ def pid_calibration(
         criterion (torch.nn.Module, optional): loss with reduction="none", only used for the
             per-sequence loss in the debug tables (selection is by MCC). Defaults to None: built
             from the config's loss section, like during training.
-        optimize_via (str, optional): whether to select the best PID by maximizing MCC ("max_mcc"), minimizing median
-            loss ("min_median_loss") or minimizing mean loss ("min_mean_loss"). Defaults to "max_mcc".
 
     Returns:
         tuple[int, str]: (best_pid, best_pxd_id) - the PXD_id_int_categ / PXD_id combination that
@@ -283,15 +280,14 @@ def pid_calibration(
     del all_test_preds
 
     # return the pid resulting in best performance
-    if optimize_via == "max_mcc":
+    if config["model"]["model_flavour"] == "dominant":
         best_row = test_loss_avgs.loc[test_loss_avgs["mcc"].idxmax()]
-    elif optimize_via == "min_median_loss":
-        best_row = test_loss_avgs.loc[test_loss_avgs["median_loss"].idxmin()]
-    elif optimize_via == "min_mean_loss":
+    elif config["model"]["model_flavour"] == "relative":
         best_row = test_loss_avgs.loc[test_loss_avgs["mean_loss"].idxmin()]
     else:
         raise ValueError(
-            f"optimize_via must be one of ['max_mcc', 'min_median_loss', 'min_mean_loss'], got {optimize_via}"
+            f"""PID calibration only implemented for dominant CS and relative CSD flavours,
+            but model flavour is {config["model"]["model_flavour"]}"""
         )
 
     return best_row["inference_pid"], best_row["inference_pxd_id"]

@@ -330,7 +330,6 @@ def _process_groups(
     random_state: int,
     calibration_batch_size: int,
     inference_batch_size: int,
-    optimize_via: str,
     keep_intermediates: bool = False,
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID calibration & inference for a list of groups, one after the other, on the device of `model`.
@@ -342,7 +341,7 @@ def _process_groups(
         jobs (list): (position of the group in the overall group list, group name, group table).
         n_groups (int): overall number of groups, only for the progress print.
         pids_known_to_model_map, mean_rid_embedding, criterion, random_state,
-        calibration_batch_size, inference_batch_size, optimize_via: see run_inference().
+        calibration_batch_size, inference_batch_size: see run_inference().
 
     Returns:
         list[tuple[int, pd.DataFrame]]: (position of the group, per-sequence table of the group, see _infer_group())
@@ -367,7 +366,6 @@ def _process_groups(
             calibration_batch_size=calibration_batch_size,
             save_intermediates=keep_intermediates,
             criterion=criterion,
-            optimize_via=optimize_via,
         )
         print(f"{group_name}: RUNNING INFERENCE WITH PID:", best_pid)
 
@@ -428,7 +426,6 @@ def run_inference(
     keep_intermediates: bool = False,
     devices: Sequence[str | torch.device] | None = None,
     min_groups_per_worker: int = 4,
-    optimize_via: str = "max_mcc",
 ) -> pd.DataFrame:
     """PID calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
@@ -470,7 +467,7 @@ def run_inference(
             Results are identical to the sequential run, in the same order. Uses the "spawn" start
             method: in a script, call run_inference() under `if __name__ == "__main__":`.
         min_groups_per_worker (int, optional): see devices. Defaults to 4.
-        optimize_via (str, optional): how to optimize the PID calibration. Defaults to "max_mcc".
+
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
             PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, inference_pid,
@@ -531,7 +528,6 @@ def run_inference(
             random_state=random_state,
             calibration_batch_size=calibration_batch_size,
             inference_batch_size=inference_batch_size,
-            optimize_via=optimize_via,
             keep_intermediates=keep_intermediates,
         )
 
