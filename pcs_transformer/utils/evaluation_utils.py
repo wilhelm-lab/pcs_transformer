@@ -378,27 +378,13 @@ def evaluate_predictions_per_group(
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
 
-    per_seq = per_seq_df[
-        group_cols
-        + [
-            c
-            for c in [
-                "modified_sequence",
-                "proforma",
-                "dominant_cs",
-                "predicted_dom_cs",
-                "loss",
-                "csd_vector",
-                "csd_prediction",
-            ]
-            if (c not in group_cols and c in per_seq_df)
-        ]
-    ].copy()
+    per_seq = per_seq_df.copy()
 
     if "predicted_dom_cs" in per_seq.columns:
         per_seq["dom_cs_error"] = per_seq["predicted_dom_cs"] - per_seq["dominant_cs"]
-
-    value_cols = ["loss", "dom_cs_error"]
+        value_cols = ["dom_cs_error"]
+    else:
+        value_cols = []
 
     if "csd_prediction" in per_seq_df.columns and "csd_vector" in per_seq_df.columns:
         metrics = list(seq_metric_list)
@@ -424,7 +410,12 @@ def evaluate_predictions_per_group(
 
     if "predicted_dom_cs" in per_seq.columns:
         # per group: mean, median & std of the sequence-wise values, and the global dominant CS MCC
-        agg = per_seq.groupby(group_cols)[value_cols].agg(["mean", "median", "std"])
+        agg = per_seq.groupby(group_cols)[value_cols].agg(
+            [
+                "mean",
+                "median",  # , "std"
+            ]
+        )
         agg.columns = [f"{stat}_{col}" for col, stat in agg.columns]
         per_group = agg.reset_index()
         per_group.insert(len(group_cols), "n", per_seq.groupby(group_cols).size().values)
