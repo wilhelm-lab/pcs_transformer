@@ -306,8 +306,14 @@ def _infer_group(
             ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
             axis=1,
         )
-    # elif config["model"]["model_flavour"] == "dominant":
-    # TODO implement equivalently
+    elif config["model"]["model_flavour"] == "dominant":
+        # dominant CS case: drop the unneeded columns
+        predictions = predictions.drop(
+            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", "mean_RID_embedding"],
+            axis=1,
+        )
+    else:
+        raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")
 
     return predictions
 
