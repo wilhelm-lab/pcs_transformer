@@ -57,6 +57,7 @@ def pid_calibration(
     calibration_batch_size: int = 8192,
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
+    optimize_via: str = "max_mcc",
 ) -> tuple[int, str]:
     """Calibrate the best-matching PID for a dataset whose true PXD_id is unknown to the model.
 
@@ -91,6 +92,8 @@ def pid_calibration(
         criterion (torch.nn.Module, optional): loss with reduction="none", only used for the
             per-sequence loss in the debug tables (selection is by MCC). Defaults to None: built
             from the config's loss section, like during training.
+        optimize_via (str, optional): whether to select the best PID by maximizing MCC ("max_mcc"), minimizing median
+            loss ("min_median_loss") or minimizing mean loss ("min_mean_loss"). Defaults to "max_mcc".
 
     Returns:
         tuple[int, str]: (best_pid, best_pxd_id) - the PXD_id_int_categ / PXD_id combination that
@@ -119,6 +122,7 @@ def pid_calibration(
         "orig_PXD_id_int_categ",
         "modified_sequence",
         "dominant_cs",
+        "orig_raw_file_int_categ",
     ]
 
     candidate_projs = np.array(list(pids_known_to_model_map.keys()))
@@ -131,6 +135,7 @@ def pid_calibration(
     df = top1k.copy()
     df["orig_PXD_id"] = df["PXD_id"]
     df["orig_PXD_id_int_categ"] = df["PXD_id_int_categ"]
+    df["orig_raw_file_int_categ"] = df["raw_file_int_categ"]
     df["PXD_id_int_categ"] = 0
     df["raw_file_int_categ"] = 0
 
@@ -222,6 +227,7 @@ def pid_calibration(
                     "predicted_dom_cs": predicted_dom_cs,
                     "orig_PXD_id": _tile_kept_column("orig_PXD_id"),
                     "orig_PXD_id_int_categ": _tile_kept_column("orig_PXD_id_int_categ"),
+                    "orig_raw_file_int_categ": _tile_kept_column("orig_raw_file_int_categ"),
                     "modified_sequence": _tile_kept_column("modified_sequence"),
                     "dominant_cs": _tile_kept_column("dominant_cs"),
                     "PXD_id": np.repeat(candidate_projs, chunk_size),
@@ -247,7 +253,9 @@ def pid_calibration(
         model_wise_agg = {
             "inference_pxd_id": df["inference_pxd_id"].iloc[0],
             "inference_pid": inference_pid,
-            "pxd_id_pid": f"{inference_pid} ({df['inference_pxd_id'].iloc[0]})",
+            "orig_PXD_id": df["orig_PXD_id"].iloc[0],
+            "orig_PXD_id_int_categ": df["orig_PXD_id_int_categ"].iloc[0],
+            "orig_raw_file_int_categ": df["orig_raw_file_int_categ"].iloc[0],
             "mean_loss": df["loss"].mean(),
             "median_loss": df["loss"].median(),
         }
@@ -270,12 +278,22 @@ def pid_calibration(
     test_loss_avgs = pd.DataFrame(collect_avgs)
     test_loss_avgs = test_loss_avgs.sort_values(by="inference_pid")
     if save_intermediates:
-        test_loss_avgs.to_parquet(calibr_data_dir / "all_top1k_pept_set_avg.parquet", index=False)
+        test_loss_avgs.to_parquet(calibr_data_dir / "all_top1k_preds_avg.parquet", index=False)
 
     del all_test_preds
 
     # return the pid resulting in best performance
-    best_row = test_loss_avgs.loc[test_loss_avgs["mcc"].idxmax()]
+    if optimize_via == "max_mcc":
+        best_row = test_loss_avgs.loc[test_loss_avgs["mcc"].idxmax()]
+    elif optimize_via == "min_median_loss":
+        best_row = test_loss_avgs.loc[test_loss_avgs["median_loss"].idxmin()]
+    elif optimize_via == "min_mean_loss":
+        best_row = test_loss_avgs.loc[test_loss_avgs["mean_loss"].idxmin()]
+    else:
+        raise ValueError(
+            f"optimize_via must be one of ['max_mcc', 'min_median_loss', 'min_mean_loss'], got {optimize_via}"
+        )
+
     return best_row["inference_pid"], best_row["inference_pxd_id"]
 
 
