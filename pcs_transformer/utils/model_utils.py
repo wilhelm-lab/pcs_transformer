@@ -56,6 +56,24 @@ def load_model(
     return model
 
 
+def get_categorical_embedding_weights(model: torch.nn.Module, feature_index: int) -> np.ndarray:
+    """Get the learned embedding weights of one categorical metadata feature of a trained model,
+    i.e. 1 embedding vector per category (e.g. per PID or RID).
+
+    Args:
+        model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder.
+        feature_index (int): position of the metadata feature inside the model_features list used
+            during training, see compute_mean_categorical_embedding().
+
+    Returns:
+        np.ndarray: embedding weights, shape (number of categories, metadata_embedding_dim).
+
+    Author: Ayla Schröder
+    """
+    cat_meta_emb = model.metadata_categorical_embedding_layers
+    return cat_meta_emb[feature_index].weight.detach().cpu().numpy()
+
+
 def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: int) -> np.ndarray:
     """Compute the mean embedding (across all learned categories) for one categorical metadata
     feature of a trained model.
@@ -76,5 +94,6 @@ def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: in
 
     Author: Ayla Schröder
     """
-    cat_meta_emb = model.metadata_categorical_embedding_layers
-    return cat_meta_emb[feature_index].weight.mean(dim=0).detach().cpu().numpy()
+    # mean computed w/ torch (not numpy) to keep the exact float32 results of earlier versions
+    weights = get_categorical_embedding_weights(model, feature_index)
+    return torch.from_numpy(weights).mean(dim=0).numpy()

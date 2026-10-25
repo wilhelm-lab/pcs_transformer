@@ -7,7 +7,7 @@ from .config_utils import (
 from .evaluation_utils import *
 from .inference_utils import model_inference, run_inference
 from .loss_utils import calc_loss, calc_mean_loss, initialize_loss_criterion
-from .model_utils import compute_mean_categorical_embedding, load_model
+from .model_utils import compute_mean_categorical_embedding, get_categorical_embedding_weights, load_model
 from .training_utils import *
 
 __all__ = [
@@ -35,6 +35,7 @@ __all__ = [
     "dataset_kwargs_from_config",
     "load_model",
     "compute_mean_categorical_embedding",
+    "get_categorical_embedding_weights",
     "build_known_pid_map",
     "pid_calibration",
     "run_inference",
