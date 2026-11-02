@@ -3,6 +3,8 @@
 Author: Ayla Schröder
 """
 
+import copy
+import os
 import random
 from pathlib import Path
 from typing import Iterable, Tuple, Union
@@ -21,6 +23,27 @@ from .evaluation_utils import (
     global_multiclass_classification_eval_metrices,
 )
 from .loss_utils import calc_mean_loss
+
+DEFAULT_SEED = 42
+
+
+def set_seed(seed: int) -> None:
+    """Seed all random number generators used during training (weight init., shuffling, dropout, ...).
+
+    Args:
+        seed (int): seed value, logged in config_updated.yaml
+
+    Author: Ayla Schröder
+    """
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # needed for deterministic CUBLAS operations
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)  # also seeds all GPUs
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    # seeding alone isn't enough on GPU: runs differed w/ torch 2.11; raises an error for ops w/o deterministic version
+    torch.use_deterministic_algorithms(True)
 
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
@@ -58,7 +81,9 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
     Returns:
         epoch: epoch to resume from
     """
-    ckpt = torch.load(path, map_location="cpu")
+    # weights_only=False, cause the checkpoint also contains the RNG states (see save_checkpoint)
+    # - only load files you trust
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
 
     model.load_state_dict(ckpt["model_state"])
     optimizer.load_state_dict(ckpt["optimizer_state"])
@@ -68,7 +93,8 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
 
     epoch = ckpt["epoch"]
     torch.set_rng_state(ckpt["torch_rng"])
-    torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
+    if torch.cuda.is_available() and ckpt["cuda_rng"]:
+        torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
     np.random.set_state(ckpt["numpy_rng"])
     random.setstate(ckpt["python_rng"])
 
@@ -88,17 +114,22 @@ class EarlyStopper:
         """
         Args:
             patience (int): number of epochs with no improvement after which training will be stopped
-            min_delta (float): minimum change to be considered an improvement
+            min_delta (float): minimum relative decrease of the validation loss to count as improvement & reset the
+                patience, e.g. 0.01 = 1 %. Relative, cause the scale of the loss differs a lot between loss functions.
         """
         self.patience = patience
         self.min_delta = min_delta
 
         self.epochs_wo_improvement = 0
         self.min_validation_loss = float("inf")
+        self.loss_at_last_improvement = None
         self.best_model_state = None
 
     def early_stop(self, validation_loss, model, optimizer, scheduler, epoch, path: Path) -> bool:
         """Check if the validation loss has improved and update the model state accordingly
+
+        The best model state is kept for any new minimum. The patience is only reset, if the loss is at least min_delta
+        below its value at the last reset, so a slow crawl still resets once its improvements add up to min_delta.
 
         Args:
             validation_loss (float): current validation loss
@@ -110,8 +141,9 @@ class EarlyStopper:
 
         if validation_loss < self.min_validation_loss:
             self.min_validation_loss = validation_loss
-            self.epochs_wo_improvement = 0
-            self.best_model_state = model.state_dict()
+            # state_dict() only holds references to the live weights, a copy is needed to keep the current states w/o
+            # them being updated
+            self.best_model_state = copy.deepcopy(model.state_dict())
             # save best model state
             save_checkpoint(
                 path=path / "checkpoint_best_model.pt",
@@ -121,13 +153,14 @@ class EarlyStopper:
                 epoch=epoch,
             )
 
-        # val loss is increasing again (more than just fluctuation)
-        elif validation_loss > (self.min_validation_loss + self.min_delta):
-            self.epochs_wo_improvement += 1
-            if self.epochs_wo_improvement >= self.patience:
-                return True
+        reference = self.loss_at_last_improvement
+        if reference is None or validation_loss < reference - self.min_delta * abs(reference):
+            self.loss_at_last_improvement = validation_loss
+            self.epochs_wo_improvement = 0
+            return False
 
-        return False
+        self.epochs_wo_improvement += 1
+        return self.epochs_wo_improvement >= self.patience
 
 
 def metadata_tensor_collector(
@@ -267,6 +300,65 @@ def initialize_lr_scheduler(optimizer, training_kwargs):
     return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
 
 
+class LinearWarmup:
+    """Linear increase of the learning rate per training batch, from start_factor * LR to the LR of the optimizer.
+
+    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state isn't part of the
+    checkpoints.
+
+    Author: Ayla Schröder
+    """
+
+    def __init__(self, optimizer, warmup_steps: int, start_factor: float = 0.01):
+        """
+        Args:
+            optimizer: optimizer, already at its target LR (so initialize the LR scheduler first)
+            warmup_steps (int): number of training batches until the target LR is reached
+            start_factor (float): fraction of the target LR to start from
+        """
+        self.optimizer = optimizer
+        self.warmup_steps = warmup_steps
+        self.start_factor = start_factor
+        self.target_lrs = [group["lr"] for group in optimizer.param_groups]
+        self.steps_done = 0
+        self._set_lr()
+
+    @property
+    def active(self) -> bool:
+        return self.steps_done < self.warmup_steps
+
+    def _set_lr(self):
+        factor = self.start_factor + (1 - self.start_factor) * self.steps_done / self.warmup_steps
+        for group, target_lr in zip(self.optimizer.param_groups, self.target_lrs):
+            group["lr"] = factor * target_lr
+
+    def step(self):
+        self.steps_done += 1
+        self._set_lr()
+
+
+def initialize_lr_warmup(optimizer, training_kwargs, steps_per_epoch: int) -> LinearWarmup | None:
+    """Initialize the LR warmup from config (optional: training > warmup with the keys epochs & start_factor).
+
+    Args:
+        optimizer: optimizer to be used with the warmup, LR scheduler already initialized
+        training_kwargs: training kwargs from config
+        steps_per_epoch (int): number of training batches per epoch
+    Returns:
+        LinearWarmup | None: None, if there is no warmup in the config
+
+    Author: Ayla Schröder
+    """
+    warmup_kwargs = training_kwargs.get("warmup")
+    if not warmup_kwargs or not warmup_kwargs.get("epochs"):
+        return None
+    return LinearWarmup(
+        optimizer,
+        warmup_steps=round(warmup_kwargs["epochs"] * steps_per_epoch),
+        start_factor=warmup_kwargs.get("start_factor", 0.01),
+    )
+
+
 def get_data(config, device):
     """Initialize dataset class and create example data for model summary & graph
 
@@ -356,6 +448,7 @@ def train_one_epoch(
     device,
     train_step_count_start=0,
     return_trimmed=False,
+    warmup=None,
 ):
     """Train the model for one epoch
     Args:
@@ -369,6 +462,7 @@ def train_one_epoch(
         training_kwargs (_type_): training kwargs from config
         device (_type_): device to be used
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
+        warmup (LinearWarmup, optional): LR warmup, the LR scheduler isn't stepped while it's active. Defaults to None.
     Returns:
         _type_: sum of training losses for the epoch, updated training step count
         trimmed : dict | None
@@ -412,6 +506,12 @@ def train_one_epoch(
         train_loss.backward()
         optimizer.step()
 
+        # per batch LR updates
+        if warmup is not None and warmup.active:
+            warmup.step()
+        elif training_kwargs["lr_scheduler"] == "CyclicLR":
+            scheduler.step()
+
         train_step_count += len(train_seq)
         train_loss_sum += train_loss.item()
 
@@ -450,12 +550,15 @@ def validate_one_epoch(
         dom_cs_mcc : float
             MCC of the dominant CS (argmax of label vs. argmax of prediction) across the whole
             validation set (no trimming, no weighting).
+        val_loss_untrimmed_sum : float
+            sum of validation losses without trimming, same as the first return value if there is no trimming
 
     Author:
         Ayla Schröder
     """
     model.eval()
     val_loss_sum = 0.0
+    val_loss_untrimmed_sum = 0.0
     eval_metrics_per_batch = {}
     trimmed_batches = []
     pred_dom_cs, label_dom_cs = [], []
@@ -488,6 +591,17 @@ def validate_one_epoch(
             )
             val_loss_sum += val_loss.item()
 
+            if loss_percentile_excl_from_mean is None:
+                val_loss_untrimmed_sum += val_loss.item()
+            else:
+                val_loss_untrimmed, _ = calc_mean_loss(
+                    prediction=val_prediction,
+                    label=val_label,
+                    criterion=criterion,
+                    multimodal_weighting=multimodal_weighting,
+                )
+                val_loss_untrimmed_sum += val_loss_untrimmed.item()
+
             trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
             # 0-based dominant CS for the MCC over the whole validation set
@@ -511,7 +625,7 @@ def validate_one_epoch(
         nr_of_charge_states=num_charges,
     )["mcc"].item()
 
-    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc
+    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
 
 
 def save_known_pids(config: dict) -> None:

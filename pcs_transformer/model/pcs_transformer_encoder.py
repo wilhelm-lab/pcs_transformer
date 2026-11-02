@@ -17,13 +17,27 @@ from ..layers.positional_encoding import PositionalEncoding
 # )
 
 
+def _encoded_seq_len(max_seq_len: int) -> int:
+    """Width of an encoded sequence: max_seq_len residues + the 2 terminus tokens, as defined by dlomix."""
+    try:
+        from dlomix.data.processing import padded_sequence_length
+    except ImportError as err:
+        raise ImportError(
+            "this model needs dlomix >= 0.3 (max_seq_len = residues, excl. terminus tokens). "
+            "Older dlomix versions only work with legacy_architecture=True."
+        ) from err
+    return padded_sequence_length(max_seq_len, with_termini=True)
+
+
 class PrecursorChargeStateTransformerEncoder(nn.Module):
     """Transformer Encoder model for precursor charge state (distribution) prediction.
 
     The model is based on the nn.TransformerEncoderLayer module from PyTorch.
     It can handle metadata inputs by integrating them before the Transformer Encoder layers.
-    It can be used for different prediction tasks (relative, observed, dominant charge state (distribution)) by changing the final activation function.
-    The model can also handle different metadata features by using a list of metadata feature names and their corresponding shapes.
+    It can be used for different prediction tasks (relative, observed, dominant charge state (distribution)) by changing
+    the final activation function.
+    The model can also handle different metadata features by using a list of metadata feature names and their
+    corresponding shapes.
 
     Author: Ayla Schröder
     """
@@ -43,13 +57,15 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         categorical_meta_feat_nr_cat: Iterable = None,
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
+        legacy_architecture: bool = False,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
         This model is based on the nn.TransformerEncoderLayer module from PyTorch.
 
         Args:
-            max_seq_len (int): Maximum sequence length.
+            max_seq_len (int): Maximum peptide length in residues, excl. the 2 terminus tokens
+                (dlomix >= 0.3 convention).
             num_charges (int): Number of charge states. Starting from charge state 1.
             alphabet (Iterable): Iterable of amino acids (alphabet).
             embedding_output_dim (int): Dimension of the output embedding. Defaults to 64.
@@ -60,14 +76,22 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
             model_features (Iterable, optional): List of metadata feature names. Defaults to None.
             scalar_meta_features_count (int, optional): number of scalar metadata features. Defaults to None.
-            categorical_meta_feat_nr_cat (Iterable, optional): List of integers, indicating the number of categories for each categorical metadata feature. Defaults to None.
+            categorical_meta_feat_nr_cat (Iterable, optional): List of integers, indicating the number of categories
+                for each categorical metadata feature. Defaults to None.
             metadata_embedding_dim (int, optional): Dimension of the metadata embedding. Defaults to 8.
-            meta_integration_way (str, optional): way to integrate metadata, either by concatenating it to the end of the sequence along the embedding dimension or by multiplying it. Defaults to "pre_transf_concat". Alternative value is "pre_transf_mult".
+            meta_integration_way (str, optional): way to integrate metadata, either by concatenating it to the end of
+                the sequence along the embedding dimension or by multiplying it. Defaults to "pre_transf_concat".
+                Alternative value is "pre_transf_mult".
+            legacy_architecture (bool, optional): only for loading models trained before the padding mask was
+                introduced, reproduces them exactly: max_seq_len includes the 2 terminus tokens, 1 embedding row too
+                few & padding positions are treated as sequence. Defaults to False.
 
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
-            ValueError: If neither scalar_meta_features_count nor categorical_meta_feat_nr_cat is provided when model_features is provided.
-            ValueError: If meta_integration_way is not one of the predefined values ('pre_transf_mult', 'pre_transf_concat') in case of presence of metadata.
+            ValueError: If neither scalar_meta_features_count nor categorical_meta_feat_nr_cat is provided when
+                model_features is provided.
+            ValueError: If meta_integration_way is not one of the predefined values
+                ('pre_transf_mult', 'pre_transf_concat') in case of presence of metadata.
 
         Author: Ayla Schröder
         """
@@ -76,8 +100,12 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         self.embedding_output_dim = embedding_output_dim
         self.max_seq_len = max_seq_len
+        self.legacy_architecture = legacy_architecture
         # tie the count of embeddings to the size of the vocabulary (count of amino acids)
-        self.embeddings_count = len(alphabet)
+        # token IDs aren't continuous (--> not len(alphabet)); ID 0 is the padding token,
+        # unless the alphabet defines "-"
+        self.embeddings_count = len(alphabet) if legacy_architecture else max(alphabet.values()) + 1
+        self.padding_token = None if legacy_architecture else alphabet.get("-", 0)
         self.num_heads = num_heads
         self.ff_dim = ff_dim
         self.transformer_dropout = transformer_dropout
@@ -87,13 +115,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         self.total_metadata_features = scalar_meta_features_count
 
-        if (scalar_meta_features_count > 0) or (
-            categorical_meta_feat_nr_cat is not None
-        ):
+        if (scalar_meta_features_count > 0) or (categorical_meta_feat_nr_cat is not None):
             self.total_metadata_features += (
-                len(categorical_meta_feat_nr_cat)
-                if categorical_meta_feat_nr_cat is not None
-                else 0
+                len(categorical_meta_feat_nr_cat) if categorical_meta_feat_nr_cat is not None else 0
             )
             self.scalar_meta_features_count = scalar_meta_features_count
             self.categorical_meta_feat_nr_cat = categorical_meta_feat_nr_cat
@@ -105,7 +129,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 None,
             ]:
                 raise ValueError(
-                    f"the parameter meta_integration_way doesn't take the value '{meta_integration_way}'. When metatada is provided, use 'pre_transf_mult' or 'pre_transf_concat'. Else None"
+                    f"""the parameter meta_integration_way doesn't take the value '{meta_integration_way}'.
+                    When metatada is provided, use 'pre_transf_mult' or 'pre_transf_concat'. Else None"""
                 )
             print(
                 "# scalar metadata features:",
@@ -125,10 +150,13 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             embedding_dim=self.embedding_output_dim,
         )
         self.positional_encoding = PositionalEncoding(
-            d_model=self.embedding_output_dim, max_seq_length=self.max_seq_len
+            d_model=self.embedding_output_dim,
+            max_seq_length=self.max_seq_len if legacy_architecture else _encoded_seq_len(self.max_seq_len),
         )
 
         # instantiate a list of TransformerEncoder layers
+        # activation can be a string (“relu” or “gelu”) or a unary callable
+        # https://pytorch.org/docs/stable/nn.functional.html#non-linear-activation-functions
         self.encoder_layers = nn.ModuleList(
             [
                 nn.TransformerEncoderLayer(  # using pre-defined module
@@ -136,9 +164,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                     nhead=self.num_heads,
                     dim_feedforward=self.ff_dim,
                     dropout=self.transformer_dropout,
-                    activation="relu",  # can be a string (“relu” or “gelu”) or a unary callable https://pytorch.org/docs/stable/nn.functional.html#non-linear-activation-functions
+                    activation="relu",
                     # layer_norm_eps
-                    batch_first=True,  # If True, then the input and output tensors are provided in the shape (batch, seq, feature). Default: False (seq, batch, feature).
+                    batch_first=True,  # If True, input & output tensors are (batch, seq, feature)
                     # norm_first
                     # bias
                 )
@@ -146,12 +174,14 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             ]
         )
 
-        # integrate metadata - differentiate scalar metadata features and categorical metadata features. Both are 1D, of shape (batch size).
+        # integrate metadata - differentiate scalar metadata features and categorical metadata features.
+        # Both are 1D, of shape (batch size).
         # scalar metadata features are in a range of [0, 1] and and will be passed to a fourier/sinusoidal encoding
         # categorical metadata features are k-hot encoded and will be passed through an nn.Embedding layer
         # in both cases the output shapes are (batch_size, metadata_embedding_dim)
-        # all metadata features are concatenated, passed through a Linear layer, then a relu Activation, another linear layer and are then
-        # unsqueezed to shape (batch_size, 1, metadata_embedding_dim) to fit the sequence embedding output for concatenation (along seq. dimension)
+        # all metadata features are concatenated, passed through a Linear layer, then a relu Activation,
+        # another linear layer and are then unsqueezed to shape (batch_size, 1, metadata_embedding_dim) to fit the
+        # sequence embedding output for concatenation (along seq. dimension)
         if self.total_metadata_features > 0:
             if self.categorical_meta_feat_nr_cat is None:
                 self.metadata_categorical_embedding_layers = None
@@ -198,9 +228,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         # Joels & Victors ideas & tests - without the optional part:
         # dense layer to bring the dimensions down to # of charge states, but still as a matrix of sequence length
-        self.final_dense = nn.Linear(
-            in_features=self.embedding_output_dim, out_features=self.num_charges
-        )
+        self.final_dense = nn.Linear(in_features=self.embedding_output_dim, out_features=self.num_charges)
 
         # activation - different options depending on prediction task
         if self.model_flavour == "relative":
@@ -218,7 +246,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # --> dim=2 == charge dimension
             # self.final_activation = nn.Softmax(dim=2)   # resembles a probability distribution (sums to 1)
 
-            # the torch loss function CrossEntropyLoss already contains LogSoftmax internally & expects raw logits --> don't apply Softmax here!
+            # the torch loss function CrossEntropyLoss already contains LogSoftmax internally & expects raw logits
+            # --> don't apply Softmax here!
             self.final_activation = nn.Identity()  # == no activation
         else:
             raise ValueError(
@@ -237,18 +266,25 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         Args:
             src (torch.Tensor): input sequence of shape (batch_size, seq_length)
-            list_of_scalar_meta_tensors (Iterable, optional): list of scalar metadata tensors. Defaults to None (no scalar metadata available).
-            list_of_categorical_meta_tensors (Iterable, optional): list of categorical metadata tensors. Defaults to None (no categorical metadata available).
-            provided_cat_meta_embedding (dict, optional): instead of the categorical metadata values, a dict with the following schema can be provided:
-                {position of this metadata in list_of_categorical_meta_tensors : torch.Tensor with the metadata embeddings of shape (batch_size, meta_embedding_dim)}
+            list_of_scalar_meta_tensors (Iterable, optional): list of scalar metadata tensors. Defaults to None
+                (no scalar metadata available).
+            list_of_categorical_meta_tensors (Iterable, optional): list of categorical metadata tensors.
+                Defaults to None (no categorical metadata available).
+            provided_cat_meta_embedding (dict, optional): instead of the categorical metadata values, a dict with the
+                following schema can be provided:
+                {position of this metadata in list_of_categorical_meta_tensors : torch.Tensor with the metadata
+                    embeddings of shape (batch_size, meta_embedding_dim)}
 
         Returns:
-            torch.Tensor (csd_prediction): charge state distribution prediction vector of shape (batch_size, nr_of_charge_states)
+            torch.Tensor (csd_prediction): charge state distribution prediction vector of
+                shape (batch_size, nr_of_charge_states)
 
         Author: Ayla Schröder
         """
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
         x = self.positional_encoding(self.encoder_embedding(src))
+        # True at padding positions: ignored by the attention & the final mean
+        padding_mask = None if self.padding_token is None else src == self.padding_token
 
         # "early" metadata integration before transformer encoder
         if provided_dense_metadata is not None:
@@ -256,10 +292,12 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # (the input to combined_metadata_activation), bypassing the categorical/scalar embeddings
             meta_l1 = provided_dense_metadata
         elif self.total_metadata_features > 0:
-            # differentiate scalar & categorical metadata features, they have different embedding, results are in any case 2D: (batch_size, embedding_output_dim)
+            # differentiate scalar & categorical metadata features, they have different embedding,
+            # results are in any case 2D: (batch_size, embedding_output_dim)
             if self.categorical_meta_feat_nr_cat is not None:
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
-                # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number of categories as values
+                # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number
+                # of categories as values
                 categorical_meta_embeddings = []
                 for idx, (meta_layer, metadata_vect) in enumerate(
                     zip(
@@ -267,12 +305,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                         list_of_categorical_meta_tensors,
                     )
                 ):
-                    if (provided_cat_meta_embedding is not None) and (
-                        idx in provided_cat_meta_embedding.keys()
-                    ):
-                        categorical_meta_embeddings.append(
-                            provided_cat_meta_embedding[idx]
-                        )
+                    if (provided_cat_meta_embedding is not None) and (idx in provided_cat_meta_embedding.keys()):
+                        categorical_meta_embeddings.append(provided_cat_meta_embedding[idx])
                     else:
                         categorical_meta_embeddings.append(meta_layer(metadata_vect))
 
@@ -281,9 +315,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
             if self.scalar_meta_features_count > 0:
                 scalar_meta_embeddings = [
-                    meta_layer(
-                        metadata_vect.unsqueeze(1)
-                    )  # needs a tensor of shape (batch_size, n_float)
+                    meta_layer(metadata_vect.unsqueeze(1))  # needs a tensor of shape (batch_size, n_float)
                     for meta_layer, metadata_vect in zip(
                         self.metadata_scalar_sinusoidal_encoding_layers,
                         list_of_scalar_meta_tensors,
@@ -297,7 +329,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # concatenate all the metadata features along the embedding dimension
             meta_concat = torch.cat(all_meta_embeddings, dim=-1)
 
-            # pass concatenated metadata through a linear layer, activation and another linear layer --> (batchsize, embedding_size)
+            # pass concatenated metadata through a linear layer, activation and another linear layer
+            # --> (batchsize, embedding_size)
             # this lets the model learn how to use the metadata features & prevents overfitting
             meta_l1 = self.combined_metadata_linear1(meta_concat)
 
@@ -316,19 +349,26 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # fusing using CONCATENATION --> (batch_size, sequence_length + n, embedding_size)
             if self.meta_integration_way == "pre_transf_concat":
                 x = torch.cat((x, meta_3D), dim=1)
+                if padding_mask is not None:
+                    # the metadata position isn't padding
+                    padding_mask = torch.cat((padding_mask, torch.zeros_like(padding_mask[:, :1])), dim=1)
 
         # iterate over the list of TransformerEncoderLayers
         for enc_layer in self.encoder_layers:
-            x = enc_layer(src=x)
+            x = enc_layer(src=x, src_key_padding_mask=padding_mask)
 
         # bring embedding shape down to charge state vector size
         x = self.final_dense(x)
         # output of final_activation has shape: (batch_size, seq_length, nr_of_charge_states)
         x = self.final_activation(x)
         # calc. mean prediction per CS across sequence (dim=1) --> shape (batch_size, nr_of_charge_states)
-        csd_prediction = torch.mean(
-            x,
-            dim=1,
-        )
+        if padding_mask is None:
+            csd_prediction = torch.mean(
+                x,
+                dim=1,
+            )
+        else:
+            not_padding = (~padding_mask).unsqueeze(-1)
+            csd_prediction = (x * not_padding).sum(dim=1) / not_padding.sum(dim=1)
 
         return csd_prediction

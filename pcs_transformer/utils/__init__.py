@@ -2,6 +2,7 @@ from .calibration_utils import build_known_pid_map, load_known_pid_map, pid_cali
 from .config_utils import (
     dataset_kwargs_from_config,
     load_n_parse_config,
+    max_residues_from_config,
     model_kwargs_from_config,
 )
 from .evaluation_utils import *
@@ -27,6 +28,11 @@ __all__ = [
     "save_checkpoint",
     "load_checkpoint",
     "initialize_lr_scheduler",
+    "initialize_lr_warmup",
+    "LinearWarmup",
+    "DEFAULT_SEED",
+    "set_seed",
+    "max_residues_from_config",
     "get_data",
     "validate_one_epoch",
     "train_one_epoch",

@@ -16,7 +16,7 @@
 # ================ SETUP ================ #
 
 source $HOME/condaInit.sh
-conda activate pcsTr_dlomix_torch_mini_AyS
+conda activate pcsTr_dlomix_torch_Nov26_mini_AyS
 
 module load graphviz/12.2.1
 
@@ -59,9 +59,9 @@ wandb:
     name: $SPEC_ID
 data:
     # these variables are used to feed in separate datasets for train & val & test
-    data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/biosaur_MS1_extraction/per_raw_split_by_proj/repo_csd_combi40_train.parquet"
-    val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/biosaur_MS1_extraction/per_raw_split_by_proj/repo_csd_combi40_val.parquet"
-    test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/biosaur_MS1_extraction/per_raw_split_by_proj/repo_csd_combi40_test.parquet"
+    data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_train.parquet"
+    val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_val.parquet"
+    test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_test.parquet"
     shuffle: True       # new param, before was False (still the default value)
     data_format: "parquet"
     batch_size: 2048      # to be divisible with att. head number  <- there is an interplay between batch size & learning rate, bigger batches require larger learning rates
@@ -78,12 +78,12 @@ model:
     model_flavour: "relative"       # "relative", "dominant", "observed"
     scalar_meta_features_count: 0    # 0 or 4
     # TODO how can we make sure the order fits?
-    categorical_meta_feat_nr_cat: [94, 1385]    # [8, 8, 12], [48] or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of "real" (the non-absent) categories + 1 is listed, cause nn.Embedding expects values to start from 0 (cause it's an index). For some features the +1 is actually used by the absent token (0), for PID it is unused.
+    categorical_meta_feat_nr_cat: [41, 1309]    # [8, 8, 12], [48] or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of "real" (the non-absent) categories + 1 is listed, cause nn.Embedding expects values to start from 0 (cause it's an index). For some features the +1 is actually used by the absent token (0), for PID it is unused.
                                                 # metadata_features: ["experiment_type_int_categ", "instrument_int_categ", "MQ_version_int_categ"]  # these are the metadata features that are used in the model, they must be contained in model_feature
     metadata_embedding_dim: 6
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:   # this is passed to methods as is - don't change keys
-    max_seq_len: 30
+    max_seq_len: 40     # max. peptide length in residues; dlomix adds the 2 terminus tokens on top (encoded width: 42). Longer peptides are dropped from train & val.
     alphabet: PTMS_ALPHABET
 shared_of_data_n_training:
     sequence_column: "proforma"
@@ -112,7 +112,8 @@ loss:
     return_trimmed: True
     multimodal_weighting: True   # only relevant & applicable for CSD case
 training:
-    number_of_epochs: 50          # usually ~ 100, at least 20 for PCS
+    seed: 42    # used for all random number generators
+    number_of_epochs: 100          # usually ~ 100, at least 20 for PCS
     metric_list: None  #[
         #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
         #"pcc",
@@ -120,7 +121,10 @@ training:
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
     early_stopper:
         patience: 20
-        min_delta: 0.01   # min_delta: how much bigger validation loss must be than previous validation loss value to enter stopping-phase
+        min_delta: 0.01   # relative: the untrimmed validation loss must drop by >= 1 % to reset the patience; the best model state is kept regardless
+    warmup:   # linear LR increase per batch before the lr_scheduler takes over; remove to disable
+        epochs: 3
+        start_factor: 0.01
     lr_scheduler: "ReduceLROnPlateau"   # options: "ReduceLROnPlateau", "CyclicLR"
     lf_scheduler_params:
         # TODO: choose which scheduler needs which params!
@@ -139,7 +143,6 @@ EOL
 echo "start job"
 
 #CUDA_LAUNCH_BLOCKING=1  # for debugging, makes CUDA operations run synchronously and crash exactly where the problem is.
-PYTHONHASHSEED=0
 
 /usr/bin/time -vo "$OUTPUT_DIR/run_stats.txt" python /cmnfs/home/a.schroeder/dev/wilhelm-lab/pcs_transformer/pcs_transformer/train_pcs_transformer.py -c $OUTPUT_DIR/config.yaml
 

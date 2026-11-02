@@ -10,11 +10,9 @@ import os
 os.environ["DLOMIX_BACKEND"] = "pytorch"
 
 import argparse
-import random
 import shutil
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import torch
 import torch.optim as optim
@@ -24,14 +22,17 @@ from tqdm.auto import tqdm
 
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
+    DEFAULT_SEED,
     EarlyStopper,
     get_data,
     initialize_loss_criterion,
     initialize_lr_scheduler,
+    initialize_lr_warmup,
     load_n_parse_config,
     model_summary_n_graph,
     save_checkpoint,
     save_known_pids,
+    set_seed,
     train_one_epoch,
     validate_one_epoch,
 )
@@ -56,7 +57,7 @@ def train_val_pipeline(hyperparameters):
     with wandb.init(
         **hyperparameters["wandb"],
         config=hyperparameters,  # track all parameters
-    ):
+    ) as run:
         # access all hyperparameters through wandb.config, so logging matches execution!
         config = wandb.config
 
@@ -96,6 +97,7 @@ def train_val_pipeline(hyperparameters):
 
         # training & validation
         scheduler = initialize_lr_scheduler(optimizer, config.training)
+        warmup = initialize_lr_warmup(optimizer, config.training, steps_per_epoch=len(data.tensor_train_data))
         early_stopper = EarlyStopper(**config.training["early_stopper"])
         wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
@@ -138,6 +140,7 @@ def train_val_pipeline(hyperparameters):
                 device=device,
                 train_step_count_start=train_step_count,
                 return_trimmed=return_trimmed,
+                warmup=warmup,
             )
             save_trimmed(trimmed_train, "train", epoch)
 
@@ -147,6 +150,7 @@ def train_val_pipeline(hyperparameters):
                 eval_metrics_per_batch,
                 trimmed_val,
                 dom_cs_mcc,
+                val_loss_untrimmed_sum,
             ) = validate_one_epoch(
                 model=pcs_transformer_encoder,
                 val_loader=data.tensor_val_data,
@@ -170,6 +174,7 @@ def train_val_pipeline(hyperparameters):
             eval_metrics_per_epoch = {
                 "train_loss": train_loss_sum / train_loader_len,
                 "val_loss": val_loss_sum / val_loader_len,
+                "val_loss_untrimmed": val_loss_untrimmed_sum / val_loader_len,
             }
             # other metrics were accumulated over validation batches
             for key, val in eval_metrics_per_batch.items():
@@ -178,16 +183,16 @@ def train_val_pipeline(hyperparameters):
             eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch
 
-            # Scheduler step for ReduceLROnPlateau
-            if config.training["lr_scheduler"] == "ReduceLROnPlateau":
-                scheduler.step(eval_metrics_per_epoch["val_loss"])
-                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0]["lr"]
+            # Scheduler step for ReduceLROnPlateau, after the warmup (CyclicLR is stepped per batch)
+            if config.training["lr_scheduler"] == "ReduceLROnPlateau" and (warmup is None or not warmup.active):
+                scheduler.step(eval_metrics_per_epoch["val_loss_untrimmed"])
+            eval_metrics_per_epoch["current_lr"] = optimizer.param_groups[0]["lr"]
 
             wandb.log(eval_metrics_per_epoch)
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
             if early_stopper.early_stop(
-                validation_loss=eval_metrics_per_epoch["val_loss"],
+                validation_loss=eval_metrics_per_epoch["val_loss_untrimmed"],
                 model=pcs_transformer_encoder,
                 optimizer=optimizer,
                 scheduler=scheduler,
@@ -223,9 +228,12 @@ def train_val_pipeline(hyperparameters):
             Path(config.general["output_dir"]) / "trained_pcs_model_state_dict.pt",
         )
 
+        # run.dir is the "files" subfolder of the local W&B run directory; only available before finishing the run
+        local_run_dir = Path(run.dir).parent
+        keep_local_run_dir = run.offline  # offline runs still need it for "wandb sync"
         wandb.finish()
-        if wandb.run is not None:
-            shutil.rmtree(wandb.run.dir)  # Delete the local W&B run directory
+        if not keep_local_run_dir:
+            shutil.rmtree(local_run_dir, ignore_errors=True)  # Delete the local W&B run directory
 
 
 if __name__ == "__main__":
@@ -236,14 +244,6 @@ if __name__ == "__main__":
     parser.add_argument("-c", "--config_path")
     args = parser.parse_args()
     config_path = args.config_path
-
-    # Ensure deterministic behavior of all components, that use random number generators
-    # (partially under the hood, e.g., weight initialization, random shuffling of data, stochastic optimizers)
-    torch.backends.cudnn.deterministic = True
-    random.seed(hash("setting random seeds") % 2**32 - 1)
-    np.random.seed(hash("improves reproducibility") % 2**32 - 1)
-    torch.manual_seed(hash("by removing stochasticity") % 2**32 - 1)
-    torch.cuda.manual_seed_all(hash("so runs are repeatable") % 2**32 - 1)
 
     # Device configuration
     print("GPU available:", torch.cuda.is_available())  # Should return True if CUDA is available
@@ -259,6 +259,12 @@ if __name__ == "__main__":
 
     # set global variable
     verbose = config["general"]["verbose"]
+
+    # same seed for every run, unless set in the config; written to config_updated.yaml
+    set_seed(config["training"].setdefault("seed", DEFAULT_SEED))
+
+    # logged, cause config_utils.model_kwargs_from_config() treats models w/o this key as legacy models
+    config["model"].setdefault("legacy_architecture", False)
 
     # save updated version of config as a copy
     file = open(Path(config["general"]["output_dir"]) / "config_updated.yaml", "w")

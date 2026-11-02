@@ -11,6 +11,7 @@ The overall workflow (see pid_calibration() and inference_utils.run_inference())
 Author: Ayla Schröder
 """
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -18,12 +19,30 @@ import pandas as pd
 import torch
 from dlomix.data.charge_state import ChargeStateDataset
 
-from .config_utils import dataset_kwargs_from_config
+from .config_utils import dataset_kwargs_from_config, max_residues_from_config
 from .evaluation_utils import global_multiclass_classification_eval_metrices
 from .loss_utils import calc_loss, initialize_loss_criterion
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
 KNOWN_PIDS_FILENAME = "known_pids.csv"
+
+
+def split_off_too_long_peptides(orig_df: pd.DataFrame, config: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Split a peptide table into the peptides a model can predict & the ones longer than its maximum length.
+
+    Args:
+        orig_df (pd.DataFrame): peptide table, must contain the sequence column of the config (ProForma-like, i.e.
+            modifications & termini in square brackets).
+        config (dict): parsed model config (see load_n_parse_config()).
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame]: predictable peptides, too long peptides
+
+    Author: Ayla Schröder
+    """
+    sequences = orig_df[dataset_kwargs_from_config(config)["sequence_column"]]
+    too_long = sequences.map(lambda seq: len(re.sub(r"\[[^\]]*\]|-", "", seq))) > max_residues_from_config(config)
+    return orig_df[~too_long], orig_df[too_long]
 
 
 def build_known_pid_map(proj_w_size_n_order: pd.DataFrame, n_known: int = 40) -> dict:
@@ -100,6 +119,14 @@ def pid_calibration(
     """
     dataset_kwargs = dataset_kwargs_from_config(config)
     orig_dataset_name = orig_df.PXD_id.iloc[0]
+
+    # truncated peptides would falsify the calibration
+    orig_df, _ = split_off_too_long_peptides(orig_df, config)
+    if len(orig_df) == 0:
+        raise ValueError(
+            f"{orig_dataset_name}: all peptides are longer than the {max_residues_from_config(config)} residues "
+            "the model can predict - no PID calibration possible"
+        )
 
     # extract top 1000 peptides of orig_df based on andromeda score, if no andromeda_score, use random sampling
     if len(orig_df) > 1000:

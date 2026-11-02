@@ -13,6 +13,7 @@ import copy
 import multiprocessing
 import os
 import shutil
+import warnings
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -26,8 +27,8 @@ from dlomix.data.charge_state import ChargeStateDataset
 from entmax import entmax15
 
 from .._worker_init import silent_import_utils
-from .calibration_utils import load_known_pid_map, pid_calibration
-from .config_utils import dataset_kwargs_from_config
+from .calibration_utils import load_known_pid_map, pid_calibration, split_off_too_long_peptides
+from .config_utils import dataset_kwargs_from_config, max_residues_from_config
 from .loss_utils import initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
@@ -71,6 +72,23 @@ def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
     return arr if arr.ndim == 1 else list(arr)
 
 
+def _not_truncated_mask(hugg_dataset: object, seq_column: str) -> np.ndarray:
+    """Which sequences of the test split were not truncated by dlomix (it keeps too long sequences in this split).
+
+    With termini, an encoded sequence always ends w/ a C-terminus token or padding, unless it was truncated.
+
+    Author: Ayla Schröder
+    """
+    encoded = np.asarray(list(hugg_dataset["test"][seq_column]))
+    if not hugg_dataset.with_termini:
+        return np.ones(len(encoded), dtype=bool)
+    alphabet = hugg_dataset.extended_alphabet
+    allowed_last_tokens = [v for k, v in alphabet.items() if k.startswith("-")] + [
+        alphabet.get(str(hugg_dataset.padding_value), 0)
+    ]
+    return np.isin(encoded[:, -1], allowed_last_tokens)
+
+
 def model_inference(
     pcs_transformer_encoder: torch.nn.Module,
     hugg_dataset: object,
@@ -97,6 +115,9 @@ def model_inference(
         best_dense_meta (torch.Tensor, optional): fused metadata representation shared by the whole
             dataset; if given, bypasses the categorical/scalar metadata embedding path.
 
+    Sequences longer than the maximum length of the model are not predicted, they are missing in the
+    output & a warning reports how many. Without any predictable sequences, the output columns are empty.
+
     Returns:
         dict: per sequence: "predicted_vector_logits", "predicted_vector_softmax",
             "predicted_vector_entmax15", the label (key: label_column), all dataset_columns_to_keep
@@ -122,10 +143,33 @@ def model_inference(
     elif "best_PID_embedding" in dataset_columns_to_keep:
         pid_embed_whole = hugg_dataset["test"]["best_PID_embedding"]
 
+    not_truncated = _not_truncated_mask(hugg_dataset, seq_column)
+    if not not_truncated.all():
+        warnings.warn(
+            f"{(~not_truncated).sum()} peptide(s) exceed the maximum length of the model "
+            f"(max_seq_len={hugg_dataset.max_seq_len}) and can't be predicted, they are left out of the output."
+        )
+
+    batch_start = 0
     with torch.no_grad():
-        for b_nr, batch in enumerate(hugg_dataset.tensor_test_data):
-            seq = batch[seq_column]
-            label = batch[label_column]
+        for batch in hugg_dataset.tensor_test_data:
+            # position of the current batch in the dataset (the last batch can be smaller)
+            batch_end = batch_start + len(batch[seq_column])
+            batch_slice = slice(batch_start, batch_end)
+            batch_start = batch_end
+
+            keep = torch.from_numpy(not_truncated[batch_slice])
+            if not keep.any():
+                continue
+
+            def embed_curr_batch(embed_whole) -> torch.Tensor:
+                """only the current batch of a whole dataset's provided embeddings"""
+                return torch.tensor(np.asarray(list(embed_whole[batch_slice]))[keep.numpy()]).to(
+                    device, dtype=torch.float32
+                )
+
+            seq = batch[seq_column][keep]
+            label = batch[label_column][keep]
             label_vectors.append(label)
             # prepare the data for the CUDA optimized model
             seq, label = seq.to(device, dtype=torch.long), label.to(device, dtype=torch.float32)
@@ -140,45 +184,43 @@ def model_inference(
                     scalar_metadata_tensors,
                     categorical_metadata_tensors,
                 ) = metadata_tensor_collector(batch, meta_feature_names, device)
+                if scalar_metadata_tensors is not None:
+                    scalar_metadata_tensors = [t[keep.to(device)] for t in scalar_metadata_tensors]
+                if categorical_metadata_tensors is not None:
+                    categorical_metadata_tensors = [t[keep.to(device)] for t in categorical_metadata_tensors]
 
                 if "mean_RID_embedding" in dataset_columns_to_keep:
                     # mean RID embedding is provided, need to access only current batch
-                    id_embed_curr_batch = rid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                    meta_embeddings_dict[1] = torch.tensor(id_embed_curr_batch).to(
-                        device, dtype=torch.float32
+                    meta_embeddings_dict[1] = embed_curr_batch(
+                        rid_embed_whole
                     )  # the index of 1 assumes RID is used in combi with & after PID
                 elif "best_RID_embedding" in dataset_columns_to_keep:
                     if "best_PID_embedding" not in dataset_columns_to_keep:
                         # best RID embedding is provided ALONE, need to access only current batch
-                        id_embed_curr_batch = rid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                        meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                            device, dtype=torch.float32
+                        meta_embeddings_dict[0] = embed_curr_batch(
+                            rid_embed_whole
                         )  # the index of 0 assumes RID is used alone
                     else:
                         # also best PID embedding provided
                         # best RID embedding is provided, need to access only current batch
-                        id_embed_curr_batch = rid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                        meta_embeddings_dict[1] = torch.tensor(id_embed_curr_batch).to(
-                            device, dtype=torch.float32
+                        meta_embeddings_dict[1] = embed_curr_batch(
+                            rid_embed_whole
                         )  # the index of 1 assumes RID is used in combi with & after PID
                         # also best PID embedding provided, need to access only current batch
-                        id_embed_curr_batch2 = pid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                        meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch2).to(device, dtype=torch.float32)
+                        meta_embeddings_dict[0] = embed_curr_batch(pid_embed_whole)
 
                 if "mean_PID_embedding" in dataset_columns_to_keep:
                     # mean PID embedding is provided, need to access only current batch
-                    id_embed_curr_batch = pid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                        device, dtype=torch.float32
+                    meta_embeddings_dict[0] = embed_curr_batch(
+                        pid_embed_whole
                     )  # the index of 0 assumes PID is used alone or in combi with & before RID
                 elif (
                     "best_PID_embedding" in dataset_columns_to_keep
                     and "best_RID_embedding" not in dataset_columns_to_keep
                 ):
                     # best PID embedding is provided ALONE, need to access only current batch
-                    id_embed_curr_batch = pid_embed_whole[b_nr * batch_size : (b_nr + 1) * batch_size]
-                    meta_embeddings_dict[0] = torch.tensor(id_embed_curr_batch).to(
-                        device, dtype=torch.float32
+                    meta_embeddings_dict[0] = embed_curr_batch(
+                        pid_embed_whole
                     )  # the index of 0 assumes PID is used alone
 
                 charge_prediction = pcs_transformer_encoder(
@@ -198,6 +240,10 @@ def model_inference(
             softmax_predictions_vector.append(torch.nn.functional.softmax(charge_prediction, dim=-1))
             entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
 
+    if len(logits_predictions_vector) == 0:
+        empty_columns = ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"]
+        return {col: [] for col in [*empty_columns, "predicted_dom_cs", label_column, *dataset_columns_to_keep]}
+
     logits_all = torch.cat(logits_predictions_vector)
 
     joined_predictions_per_seq = {
@@ -212,7 +258,11 @@ def model_inference(
     }
     # other information from dataset_columns_to_keep
     for col in dataset_columns_to_keep:
-        joined_predictions_per_seq[col] = hugg_dataset["test"][col]
+        joined_predictions_per_seq[col] = (
+            hugg_dataset["test"][col]
+            if not_truncated.all()
+            else [value for value, keep_row in zip(hugg_dataset["test"][col], not_truncated) if keep_row]
+        )
 
     return joined_predictions_per_seq
 
@@ -432,7 +482,8 @@ def run_inference(
     E.g. holdout datasets not seen during training. For every group (default: PXD_id x raw file),
     pid_calibration() picks the known PID whose predictions best match the true CS labels
     (using a fixed mean RID embedding as a stand-in for the unknown raw file); then the whole group
-    is run through the model with this PID (and the same mean RID embedding).
+    is run through the model with this PID (and the same mean RID embedding). Peptides longer than the
+    maximum length of the model are not predicted: they are missing in the output & a warning reports how many.
 
     All groups are combined into ONE per-sequence table, which is saved to
     `outdir / "predictions_post_pid_calibration.parquet"` and returned.
@@ -490,6 +541,24 @@ def run_inference(
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     group_cols = list(group_cols)
+
+    # too long peptides would get truncated by dlomix --> no predictions for them
+    orig_df, too_long = split_off_too_long_peptides(orig_df, config)
+    if len(too_long) > 0:
+        warnings.warn(
+            f"{len(too_long)} peptide(s) longer than the {max_residues_from_config(config)} residues the model can "
+            "predict were observed, they are not predicted & missing in the output."
+        )
+    if len(orig_df) == 0:
+        columns = [
+            "PXD_id",
+            "raw_file_int_categ",
+            "modified_sequence",
+            "dominant_cs",
+            "inference_pid",
+            "predicted_dom_cs",
+        ]
+        return pd.DataFrame(columns=columns + (["csd_vector", "csd_prediction"] if flavour == "relative" else []))
 
     dataset_kwargs = dataset_kwargs_from_config(config)
     rid_index = dataset_kwargs["model_features"].index("raw_file_int_categ")

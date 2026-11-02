@@ -69,9 +69,7 @@ def initialize_loss_criterion(loss_name: str, loss_params: str, model_flavour: s
     """
 
     if loss_name not in available_losses.keys() and loss_name is not None:
-        raise NotImplementedError(
-            f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses.keys().to_list())}"
-        )
+        raise NotImplementedError(f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses)}")
 
     default_loss = available_losses["cross_entropy_loss"]  # for dominant CS
     if loss_name is None:

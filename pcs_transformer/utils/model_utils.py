@@ -32,8 +32,10 @@ def load_model(
         config (dict, optional): already parsed config (via load_n_parse_config), to avoid
             re-reading & re-parsing the yaml file when the caller already has it. Defaults to None,
             in which case it's loaded from `model_dir / "config_updated.yaml"`.
-        checkpoint_filename (str, optional): filename of the model checkpoint inside model_dir.
-            Defaults to "trained_pcs_model_state_dict.pt".
+        checkpoint_filename (str, optional): filename of the model checkpoint inside model_dir, either
+            a plain state dict or a training checkpoint, e.g. "checkpoint_best_model.pt" (see
+            training_utils.save_checkpoint). Only load files you trust, training checkpoints need
+            weights_only=False (RNG states). Defaults to "trained_pcs_model_state_dict.pt".
         device (str | torch.device, optional): device to load the model onto. Defaults to "cpu".
 
     Returns:
@@ -48,8 +50,8 @@ def load_model(
 
     model = PrecursorChargeStateTransformerEncoder(**model_kwargs_from_config(config))
 
-    state_dict = torch.load(model_dir / checkpoint_filename, map_location=device)
-    model.load_state_dict(state_dict)
+    checkpoint = torch.load(model_dir / checkpoint_filename, map_location=device, weights_only=False)
+    model.load_state_dict(checkpoint.get("model_state", checkpoint))
     model.to(device)
     model.eval()
 
@@ -81,6 +83,12 @@ def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: in
     Useful e.g. to obtain a "mean RID embedding" that stands in for an unknown/absent raw file
     identity during PID calibration.
 
+    Row 0 is left out of the mean: category 0 is reserved as the unknown token, it doesn't occur in the
+    training data, so its weights are just the untrained random initialization. All other rows are
+    expected to be trained, i.e. the category IDs of the training data must be continuous from 1 on.
+    Exception: models with legacy_architecture=True average over all rows incl. row 0 (and any other
+    untrained rows), so their published results stay reproducible.
+
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder.
         feature_index (int): position of the metadata feature inside the model_features list used
@@ -96,4 +104,6 @@ def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: in
     """
     # mean computed w/ torch (not numpy) to keep the exact float32 results of earlier versions
     weights = get_categorical_embedding_weights(model, feature_index)
+    if not model.legacy_architecture:
+        weights = weights[1:]  # row 0: untrained unknown token
     return torch.from_numpy(weights).mean(dim=0).numpy()
