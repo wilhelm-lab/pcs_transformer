@@ -94,7 +94,9 @@ def load_n_parse_config(config_path: str) -> dict:
         config["model"]["meta_integration_way"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
-    if vocab_param == "PTMS_ALPHABET":
+    if vocab_param in (None, "None"):
+        config["shared_of_data_n_model"]["alphabet"] = None  # learned by dlomix from the data during training
+    elif vocab_param == "PTMS_ALPHABET":
         config["shared_of_data_n_model"]["alphabet"] = PTMS_ALPHABET  # the dlomix constant
     elif vocab_param == "ALPHABET_UNMOD":
         config["shared_of_data_n_model"]["alphabet"] = ALPHABET_UNMOD  # the dlomix constant

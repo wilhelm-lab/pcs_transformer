@@ -4,6 +4,7 @@ Author: Ayla Schröder
 """
 
 import copy
+import json
 import os
 import random
 from pathlib import Path
@@ -13,6 +14,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.optim as optim
+from dlomix.data import load_processed_dataset
 from dlomix.data.charge_state import ChargeStateDataset
 from entmax import entmax15
 from torchinfo import summary
@@ -359,6 +361,60 @@ def initialize_lr_warmup(optimizer, training_kwargs, steps_per_epoch: int) -> Li
     )
 
 
+# ChargeStateDataset arguments that determine the processed data; a cached dataset is only reused if they all match
+_PROCESSING_KEYS = (
+    "data_source",
+    "val_data_source",
+    "test_data_source",
+    "data_format",
+    "sequence_column",
+    "label_column",
+    "model_features",
+    "dataset_columns_to_keep",
+    "max_seq_len",
+    "encoding_scheme",
+    "with_termini",
+)
+
+
+def _load_or_build_dataset(dataset_kwargs: dict, cache_dir: str | None) -> ChargeStateDataset:
+    """Reuse a processed ChargeStateDataset from cache_dir if its settings match, else process the data & save it there.
+
+    A cache with different processing settings is replaced. batch_size & shuffle are not part of the processed data,
+    they are always taken from dataset_kwargs. An alphabet of None (learned by dlomix) matches any cached alphabet.
+
+    Args:
+        dataset_kwargs (dict): all arguments for ChargeStateDataset.
+        cache_dir (str | None): directory for the processed dataset; None disables caching.
+    Returns:
+        ChargeStateDataset: the dataset.
+
+    Author: Ayla Schröder
+    """
+    if cache_dir is None:
+        return ChargeStateDataset(**dataset_kwargs)
+
+    def _normalized(kwargs: dict) -> str:
+        label = kwargs.get("label_column")
+        kwargs = {**kwargs, "label_column": [label] if isinstance(label, str) else label}
+        return json.dumps({k: kwargs.get(k) for k in _PROCESSING_KEYS}, sort_keys=True, default=str)
+
+    if Path(cache_dir).exists():
+        data = load_processed_dataset(cache_dir)
+        saved = vars(data._config)
+        alphabet_matches = dataset_kwargs.get("alphabet") is None or dataset_kwargs["alphabet"] == saved.get("alphabet")
+        if _normalized(dataset_kwargs) == _normalized(saved) and alphabet_matches:
+            print(f"Reusing processed dataset from {cache_dir}")
+            data.batch_size = dataset_kwargs["batch_size"]
+            data.shuffle = dataset_kwargs.get("shuffle", False)
+            return data
+        print(f"Processed dataset in {cache_dir} was made with other settings, processing again")
+
+    data = ChargeStateDataset(**dataset_kwargs)
+    data.save_to_disk(cache_dir, overwrite=True)
+    return data
+
+
 def get_data(config, device):
     """Initialize dataset class and create example data for model summary & graph
 
@@ -373,11 +429,12 @@ def get_data(config, device):
     Author:
         Ayla Schröder
     """
-    data = ChargeStateDataset(
+    dataset_kwargs = {
         **config.data,
         **config.shared_of_data_n_training,
         **config.shared_of_data_n_model,
-    )
+    }
+    data = _load_or_build_dataset(dataset_kwargs, config.general.get("processed_dataset_dir"))
 
     # create example data
     # Size of each input data dimension (via input_size), or example input (via input_data)

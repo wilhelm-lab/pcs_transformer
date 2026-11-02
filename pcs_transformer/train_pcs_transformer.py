@@ -64,6 +64,16 @@ def train_val_pipeline(hyperparameters):
         # initialize charge dataset class and create example data
         data, tmp_input_data = get_data(config, device)
 
+        # alphabet learned by dlomix on train & val -> model vocabulary + config for later inference
+        if config.shared_of_data_n_model["alphabet"] is None:
+            hyperparameters["shared_of_data_n_model"]["alphabet"] = dict(data.extended_alphabet)
+            config.update(
+                {"shared_of_data_n_model": hyperparameters["shared_of_data_n_model"]},
+                allow_val_change=True,
+            )  # so wandb logs the real alphabet
+            with open(Path(config.general["output_dir"]) / "config_updated.yaml", "w") as f:
+                yaml.dump(hyperparameters, f)
+
         # initialize a transformer-encoder instance
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
             **config.model,
