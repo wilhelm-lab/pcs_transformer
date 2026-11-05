@@ -52,6 +52,8 @@ general:
     output_dir: $OUTPUT_DIR
     config_path: $CONFIG_PATH
     model_name: $MODELNAME
+    # optional: processed (encoded) dataset is saved here & reused by later runs with identical data settings
+    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PIDRID_len40
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
     notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Try out different loss functions."
@@ -84,7 +86,7 @@ model:
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:   # this is passed to methods as is - don't change keys
     max_seq_len: 40     # max. peptide length in residues; dlomix adds the 2 terminus tokens on top (encoded width: 42). Longer peptides are dropped from train & val.
-    alphabet: PTMS_ALPHABET
+    alphabet: null      # learned by dlomix from train & val; the learned one is written to config_updated.yaml
 shared_of_data_n_training:
     sequence_column: "proforma"
     label_column: "dominant_cs_vector"
