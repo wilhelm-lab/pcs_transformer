@@ -35,6 +35,7 @@ __all__ = [
     "max_residues_from_config",
     "get_data",
     "validate_one_epoch",
+    "validate_one_epoch_dom_cs",
     "train_one_epoch",
     "load_n_parse_config",
     "model_kwargs_from_config",

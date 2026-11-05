@@ -35,6 +35,7 @@ from pcs_transformer.utils import (
     set_seed,
     train_one_epoch,
     validate_one_epoch,
+    validate_one_epoch_dom_cs,
 )
 
 
@@ -106,9 +107,13 @@ def train_val_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        scheduler = initialize_lr_scheduler(optimizer, config.training)
+        # dominant CS: validation w/o trimming, the MCC across the whole validation set controls the early stopper &
+        # ReduceLROnPlateau (higher = better); other flavours: the untrimmed validation loss (lower = better)
+        dom_cs = config.model["model_flavour"] == "dominant"
+        monitored_metric, mode = ("dom_cs_mcc", "max") if dom_cs else ("val_loss_untrimmed", "min")
+        scheduler = initialize_lr_scheduler(optimizer, config.training, mode=mode)
         warmup = initialize_lr_warmup(optimizer, config.training, steps_per_epoch=len(data.tensor_train_data))
-        early_stopper = EarlyStopper(**config.training["early_stopper"])
+        early_stopper = EarlyStopper(**{**config.training["early_stopper"], "mode": mode})
         wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
         eval_metrics_across_epochs = []
@@ -154,64 +159,65 @@ def train_val_pipeline(hyperparameters):
             )
             save_trimmed(trimmed_train, "train", epoch)
 
-            # Validate
-            (
-                val_loss_sum,
-                eval_metrics_per_batch,
-                trimmed_val,
-                dom_cs_mcc,
-                val_loss_untrimmed_sum,
-            ) = validate_one_epoch(
-                model=pcs_transformer_encoder,
-                val_loader=data.tensor_val_data,
-                data_column_kwargs=config.shared_of_data_n_training,
-                criterion=criterion,
-                loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
-                # only relevant for the "relative" (CSD) model flavour; defaults to False
-                # (matching calc_loss()'s own default) so other flavours don't need to set it
-                multimodal_weighting=config.loss.get("multimodal_weighting", False),
-                training_kwargs=config.training,
-                device=device,
-                num_charges=config.model["num_charges"],
-                return_trimmed=return_trimmed,
-            )
-            save_trimmed(trimmed_val, "val", epoch)
-
-            # Aggregate metrics
             # per-batch sums -> per-epoch averages
-            train_loader_len = len(data.tensor_train_data)
-            val_loader_len = len(data.tensor_val_data)
-            eval_metrics_per_epoch = {
-                "train_loss": train_loss_sum / train_loader_len,
-                "val_loss": val_loss_sum / val_loader_len,
-                "val_loss_untrimmed": val_loss_untrimmed_sum / val_loader_len,
-            }
-            # other metrics were accumulated over validation batches
-            for key, val in eval_metrics_per_batch.items():
-                eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
-            # already a value across the whole validation set
-            eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
+            eval_metrics_per_epoch = {"train_loss": train_loss_sum / len(data.tensor_train_data)}
+
+            # Validate
+            if dom_cs:
+                # w/o trimming, every metric calculated once across the whole validation set
+                eval_metrics_per_epoch.update(
+                    validate_one_epoch_dom_cs(
+                        model=pcs_transformer_encoder,
+                        val_loader=data.tensor_val_data,
+                        data_column_kwargs=config.shared_of_data_n_training,
+                        criterion=criterion,
+                        device=device,
+                        num_charges=config.model["num_charges"],
+                    )
+                )
+            else:
+                (
+                    val_loss_sum,
+                    eval_metrics_per_batch,
+                    trimmed_val,
+                    dom_cs_mcc,
+                    val_loss_untrimmed_sum,
+                ) = validate_one_epoch(
+                    model=pcs_transformer_encoder,
+                    val_loader=data.tensor_val_data,
+                    data_column_kwargs=config.shared_of_data_n_training,
+                    criterion=criterion,
+                    loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
+                    # only relevant for the "relative" (CSD) model flavour; defaults to False
+                    # (matching calc_loss()'s own default) so other flavours don't need to set it
+                    multimodal_weighting=config.loss.get("multimodal_weighting", False),
+                    training_kwargs=config.training,
+                    device=device,
+                    num_charges=config.model["num_charges"],
+                    return_trimmed=return_trimmed,
+                )
+                save_trimmed(trimmed_val, "val", epoch)
+
+                # per-batch sums -> per-epoch averages
+                val_loader_len = len(data.tensor_val_data)
+                eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
+                eval_metrics_per_epoch["val_loss_untrimmed"] = val_loss_untrimmed_sum / val_loader_len
+                # other metrics were accumulated over validation batches
+                for key, val in eval_metrics_per_batch.items():
+                    eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+                # already a value across the whole validation set
+                eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch
 
             # Scheduler step for ReduceLROnPlateau, after the warmup (CyclicLR is stepped per batch)
             if config.training["lr_scheduler"] == "ReduceLROnPlateau" and (warmup is None or not warmup.active):
-                scheduler.step(eval_metrics_per_epoch["val_loss_untrimmed"])
+                scheduler.step(eval_metrics_per_epoch[monitored_metric])
             eval_metrics_per_epoch["current_lr"] = optimizer.param_groups[0]["lr"]
 
             wandb.log(eval_metrics_per_epoch)
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
-            if early_stopper.early_stop(
-                validation_loss=eval_metrics_per_epoch["val_loss_untrimmed"],
-                model=pcs_transformer_encoder,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                epoch=epoch,
-                path=Path(config.general["output_dir"]),
-            ):
-                break
-
-            # rolling checkpoint saving per epoch
+            # rolling checkpoint saving per epoch, before the early stopping check so the last epoch is saved, too
             save_checkpoint(
                 path=Path(config.general["output_dir"]) / "checkpoint.pt",
                 model=pcs_transformer_encoder,
@@ -219,6 +225,16 @@ def train_val_pipeline(hyperparameters):
                 scheduler=scheduler,
                 epoch=epoch,
             )
+
+            if early_stopper.early_stop(
+                validation_metric=eval_metrics_per_epoch[monitored_metric],
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+                path=Path(config.general["output_dir"]),
+            ):
+                break
 
         # restore best model if available
         best_model_state = early_stopper.best_model_state

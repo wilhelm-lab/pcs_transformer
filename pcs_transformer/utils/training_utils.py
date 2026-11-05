@@ -4,6 +4,7 @@ Author: Ayla Schröder
 """
 
 import copy
+import inspect
 import json
 import os
 import random
@@ -24,7 +25,7 @@ from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
     global_multiclass_classification_eval_metrices,
 )
-from .loss_utils import calc_mean_loss
+from .loss_utils import calc_loss, calc_mean_loss
 
 DEFAULT_SEED = 42
 
@@ -104,7 +105,7 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
 
 
 class EarlyStopper:
-    """Early stopping class to stop training if validation loss does not improve for a certain number of epochs
+    """Early stopping class to stop training if a validation metric does not improve for a certain number of epochs
 
     adjusted from https://stackoverflow.com/a/73704579
 
@@ -112,37 +113,51 @@ class EarlyStopper:
         Ayla Schröder
     """
 
-    def __init__(self, patience: int = 1, min_delta: float = 0):
+    def __init__(self, patience: int = 1, min_delta: float = 0, mode: str = "min"):
         """
         Args:
             patience (int): number of epochs with no improvement after which training will be stopped
-            min_delta (float): minimum relative decrease of the validation loss to count as improvement & reset the
-                patience, e.g. 0.01 = 1 %. Relative, cause the scale of the loss differs a lot between loss functions.
+            min_delta (float): minimum relative improvement of the validation metric to count as improvement & reset
+                the patience, e.g. 0.01 = 1 %. Relative, cause the scale of the loss differs a lot between loss
+                functions.
+            mode (str): "min" if lower values are better (e.g. a loss), "max" if higher values are better (e.g. MCC)
         """
+        if mode not in ("min", "max"):
+            raise ValueError(f"mode must be 'min' or 'max', not {mode}")
         self.patience = patience
         self.min_delta = min_delta
+        self.mode = mode
 
         self.epochs_wo_improvement = 0
-        self.min_validation_loss = float("inf")
-        self.loss_at_last_improvement = None
+        self.best_value = None
+        self.value_at_last_improvement = None
         self.best_model_state = None
 
-    def early_stop(self, validation_loss, model, optimizer, scheduler, epoch, path: Path) -> bool:
-        """Check if the validation loss has improved and update the model state accordingly
+    def _better(self, value: float, reference: float | None, min_delta: float = 0) -> bool:
+        """whether value is better than reference by at least the relative min_delta (always True w/o reference)"""
+        if reference is None:
+            return True
+        if self.mode == "min":
+            return value < reference - min_delta * abs(reference)
+        return value > reference + min_delta * abs(reference)
 
-        The best model state is kept for any new minimum. The patience is only reset, if the loss is at least min_delta
-        below its value at the last reset, so a slow crawl still resets once its improvements add up to min_delta.
+    def early_stop(self, validation_metric, model, optimizer, scheduler, epoch, path: Path) -> bool:
+        """Check if the validation metric has improved and update the model state accordingly
+
+        The best model state is kept for any new best value. The patience is only reset, if the metric is at least
+        min_delta better than its value at the last reset, so a slow crawl still resets once its improvements add up to
+        min_delta.
 
         Args:
-            validation_loss (float): current validation loss
-            model (torch.nn.Module): model to be saved if validation loss improves
+            validation_metric (float): current value of the monitored validation metric
+            model (torch.nn.Module): model to be saved if the validation metric improves
 
         Returns:
             bool: True if training should be stopped, False otherwise
         """
 
-        if validation_loss < self.min_validation_loss:
-            self.min_validation_loss = validation_loss
+        if self._better(validation_metric, self.best_value):
+            self.best_value = validation_metric
             # state_dict() only holds references to the live weights, a copy is needed to keep the current states w/o
             # them being updated
             self.best_model_state = copy.deepcopy(model.state_dict())
@@ -155,9 +170,8 @@ class EarlyStopper:
                 epoch=epoch,
             )
 
-        reference = self.loss_at_last_improvement
-        if reference is None or validation_loss < reference - self.min_delta * abs(reference):
-            self.loss_at_last_improvement = validation_loss
+        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
+            self.value_at_last_improvement = validation_metric
             self.epochs_wo_improvement = 0
             return False
 
@@ -284,11 +298,13 @@ available_lr_scheduler = {
 }
 
 
-def initialize_lr_scheduler(optimizer, training_kwargs):
+def initialize_lr_scheduler(optimizer, training_kwargs, mode: str = "min"):
     """Initialize LR scheduler from config.
     Args:
         optimizer (_type_): optimizer to be used with the scheduler
         training_kwargs (_type_): training kwargs from config
+        mode (str): only for ReduceLROnPlateau, "min" if lower values of the monitored metric are better (e.g. a
+            loss), "max" if higher values are better (e.g. MCC). Overrides a mode in the config.
     Returns:
         _type_: initialized LR scheduler
 
@@ -299,7 +315,10 @@ def initialize_lr_scheduler(optimizer, training_kwargs):
     if lr_name not in available_lr_scheduler:
         raise NotImplementedError(f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}")
     scheduler_class = available_lr_scheduler[lr_name]
-    return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
+    params = dict(training_kwargs["lf_scheduler_params"])
+    if lr_name == "ReduceLROnPlateau":
+        params["mode"] = mode
+    return scheduler_class(optimizer, **params)
 
 
 class LinearWarmup:
@@ -394,9 +413,16 @@ def _load_or_build_dataset(dataset_kwargs: dict, cache_dir: str | None) -> Charg
     if cache_dir is None:
         return ChargeStateDataset(**dataset_kwargs)
 
+    # settings missing in the config (e.g. with_termini) are compared by their ChargeStateDataset default, as saved
+    defaults = {
+        name: param.default
+        for name, param in inspect.signature(ChargeStateDataset.__init__).parameters.items()
+        if param.default is not inspect.Parameter.empty
+    }
+
     def _normalized(kwargs: dict) -> str:
         label = kwargs.get("label_column")
-        kwargs = {**kwargs, "label_column": [label] if isinstance(label, str) else label}
+        kwargs = {**defaults, **kwargs, "label_column": [label] if isinstance(label, str) else label}
         return json.dumps({k: kwargs.get(k) for k in _PROCESSING_KEYS}, sort_keys=True, default=str)
 
     if Path(cache_dir).exists():
@@ -683,6 +709,77 @@ def validate_one_epoch(
     )["mcc"].item()
 
     return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
+
+
+def validate_one_epoch_dom_cs(
+    model,
+    val_loader,
+    data_column_kwargs,
+    criterion,
+    device,
+    num_charges: int,
+) -> dict:
+    """Validate a dominant CS model for one epoch, w/o any loss trimming.
+
+    The predictions of all batches are collected first & every metric is calculated once across the whole validation
+    set. Thus the metrics don't depend on how the validation data is split into batches (dlomix never shuffles it, so
+    its batches can be very unequal, e.g. 1 project each).
+
+    Args:
+        model (torch.nn.Module): model to be validated
+        val_loader: validation data loader
+        data_column_kwargs: data column kwargs from config
+        criterion (torch.nn.Module): loss criterion of the training (trimming is not applied here)
+        device: device to be used
+        num_charges (int): number of charge states (classes) of the model
+    Returns:
+        dict: across the whole validation set
+            val_loss: mean loss
+            dom_cs_mcc: multiclass MCC of the dominant CS
+            dom_cs_error: mean error of the dominant CS, predicted - actual (> 0: CS predicted too high)
+            dom_cs_abs_error: mean absolute error of the dominant CS
+
+    Author:
+        Ayla Schröder
+    """
+    model.eval()
+    predictions, labels = [], []
+
+    with torch.no_grad():
+        for val_batch in val_loader:
+            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
+            scalar_meta, cat_meta = metadata_tensor_collector(val_batch, data_column_kwargs["model_features"], device)
+
+            predictions.append(
+                model(
+                    src=val_seq,
+                    list_of_scalar_meta_tensors=scalar_meta,
+                    list_of_categorical_meta_tensors=cat_meta,
+                )
+            )
+            labels.append(val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32))
+
+        prediction = torch.cat(predictions)
+        label = torch.cat(labels)
+        # per-sample losses if the criterion has reduction="none" (needed for trimming during training), else the mean
+        val_loss = calc_loss(prediction, label, criterion).mean().item()
+
+    pred_dom_cs = torch.argmax(prediction, dim=1).cpu()
+    label_dom_cs = torch.argmax(label, dim=1).cpu()
+    dom_cs_error = (pred_dom_cs - label_dom_cs).float()
+
+    return {
+        "val_loss": val_loss,
+        "dom_cs_mcc": global_multiclass_classification_eval_metrices(
+            outpath=None,
+            predicted_label=pred_dom_cs,
+            actual_label=label_dom_cs,
+            global_eval_metrics={"mcc": 0.0},
+            nr_of_charge_states=num_charges,
+        )["mcc"].item(),
+        "dom_cs_error": dom_cs_error.mean().item(),
+        "dom_cs_abs_error": dom_cs_error.abs().mean().item(),
+    }
 
 
 def save_known_pids(config: dict) -> None:

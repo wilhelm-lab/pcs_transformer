@@ -64,7 +64,7 @@ data:
     data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_train.parquet"
     val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_val.parquet"
     test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_test.parquet"
-    shuffle: True       # new param, before was False (still the default value)
+    shuffle: True       # new param, before was False (still the default value); dlomix only shuffles the training data (new order every epoch), never the validation data
     data_format: "parquet"
     batch_size: 2048      # to be divisible with att. head number  <- there is an interplay between batch size & learning rate, bigger batches require larger learning rates
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
@@ -110,8 +110,8 @@ loss:
         #scale_factor: 100
         #masking: False
         #combi_factor: 0.5
-    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
-    return_trimmed: True
+    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during training, to avoid outliers having too much influence on the learning of the model. Dominant CS: the validation is never trimmed
+    return_trimmed: True   # saves the trimmed training samples per epoch
     multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
@@ -120,17 +120,17 @@ training:
         #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
         #"pcc",
         #]   # or None
-    # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
+    # dominant CS: the early stopper & ReduceLROnPlateau monitor the MCC across the whole (untrimmed) validation set
     early_stopper:
         patience: 20
-        min_delta: 0.01   # relative: the untrimmed validation loss must drop by >= 1 % to reset the patience; the best model state is kept regardless
+        min_delta: 0.001   # relative: the validation MCC must rise by >= 0.1 % (~0.0009 at MCC 0.89) to reset the patience; the best model state is kept regardless
     warmup:   # linear LR increase per batch before the lr_scheduler takes over; remove to disable
         epochs: 3
         start_factor: 0.01
     lr_scheduler: "ReduceLROnPlateau"   # options: "ReduceLROnPlateau", "CyclicLR"
     lf_scheduler_params:
         # TODO: choose which scheduler needs which params!
-        # ReduceLROnPlateau
+        # ReduceLROnPlateau (mode is set by the training script: "max" for the MCC of the dominant CS)
         factor: 0.1
         patience: 5
         min_lr: 1.0e-05
