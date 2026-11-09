@@ -58,6 +58,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
         legacy_architecture: bool = False,
+        categorical_meta_embedding_init_std: Iterable | None = None,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -85,6 +86,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             legacy_architecture (bool, optional): only for loading models trained before the padding mask was
                 introduced, reproduces them exactly: max_seq_len includes the 2 terminus tokens, 1 embedding row too
                 few & padding positions are treated as sequence. Defaults to False.
+            categorical_meta_embedding_init_std (Iterable, optional): per categorical metadata feature (same order as
+                categorical_meta_feat_nr_cat) the std of the normal distribution its embedding is initialized with;
+                0 initializes it w/ zeros (= no deviation at the start), None keeps the nn.Embedding default N(0, 1).
+                Only relevant for training, loaded weights replace the initialization. Defaults to None (all N(0, 1)).
 
         Raises:
             ValueError: If metadata_is_scalar is not provided when model_features is provided.
@@ -195,6 +200,16 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                         for i in range(len(self.categorical_meta_feat_nr_cat))
                     ]
                 )
+                if categorical_meta_embedding_init_std is not None:
+                    if len(categorical_meta_embedding_init_std) != len(self.categorical_meta_feat_nr_cat):
+                        raise ValueError(
+                            "categorical_meta_embedding_init_std needs 1 entry per categorical metadata feature"
+                        )
+                    for layer, std in zip(
+                        self.metadata_categorical_embedding_layers, categorical_meta_embedding_init_std
+                    ):
+                        if std is not None:
+                            nn.init.normal_(layer.weight, mean=0.0, std=std)
 
             if self.scalar_meta_features_count <= 0:
                 self.metadata_scalar_sinusoidal_encoding_layers = None
