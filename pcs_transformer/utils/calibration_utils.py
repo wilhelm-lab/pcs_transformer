@@ -71,7 +71,7 @@ def pid_calibration(
     outdir: Path,
     orig_df: pd.DataFrame,
     pids_known_to_model_map: dict,
-    mean_rid_embedding: np.ndarray,
+    mean_rid_embedding: np.ndarray | None,
     random_state: int = 42,
     calibration_batch_size: int = 8192,
     save_intermediates: bool = False,
@@ -80,8 +80,8 @@ def pid_calibration(
     """Calibrate the best-matching PID for a dataset whose true PXD_id is unknown to the model.
 
     Runs a sample of up to 1000 peptides from orig_df through the model once per PID known to the
-    model (holding RID fixed at a mean RID embedding, since the true raw file is unknown too), and
-    returns the PID that yields the best MCC against the true dominant_cs labels.
+    model (for a model w/ RID: holding RID fixed at a mean RID embedding, since the true raw file is unknown too),
+    and returns the PID that yields the best MCC against the true dominant_cs labels.
 
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder (see load_model()).
@@ -93,8 +93,8 @@ def pid_calibration(
             must contain PXD_id, PXD_id_int_categ, raw_file_int_categ, modified_sequence, dominant_cs.
         pids_known_to_model_map (dict): {PXD_id: PXD_id_int_categ} of PIDs known to the model, e.g.
             from build_known_pid_map(). One candidate is scored per entry.
-        mean_rid_embedding (np.ndarray): mean RID embedding to use as a stand-in for the unknown raw
-            file, e.g. from compute_mean_categorical_embedding().
+        mean_rid_embedding (np.ndarray | None): mean RID embedding to use as a stand-in for the unknown raw
+            file, e.g. from compute_mean_categorical_embedding(); None for a model w/o RID (only PID as metadata).
         random_state (int, optional): random state for peptide subsampling. Defaults to 42.
         calibration_batch_size (int, optional): target number of (sequence, candidate-PID) rows per
             forward call. Internally split into `max(1, calibration_batch_size // num_candidates)`
@@ -184,11 +184,16 @@ def pid_calibration(
 
     device = next(model.parameters()).device
 
-    pid_feature_index = dataset_kwargs["model_features"].index("PXD_id_int_categ")
-    rid_feature_index = dataset_kwargs["model_features"].index("raw_file_int_categ")
+    model_features = dataset_kwargs["model_features"]
+    pid_feature_index = model_features.index("PXD_id_int_categ")
+    rid_feature_index = model_features.index("raw_file_int_categ") if "raw_file_int_categ" in model_features else None
+    if (rid_feature_index is None) != (mean_rid_embedding is None):
+        raise ValueError("mean_rid_embedding is needed for a model w/ RID & must be None for a model w/o RID")
+    n_categorical_features = sum(feature.endswith("_int_categ") for feature in model_features)
 
     candidate_pid_tensor = torch.tensor(candidate_pid_values, dtype=torch.int64)
-    mean_rid_embedding_t = torch.tensor(mean_rid_embedding, dtype=torch.float32, device=device)
+    if rid_feature_index is not None:
+        mean_rid_embedding_t = torch.tensor(mean_rid_embedding, dtype=torch.float32, device=device)
 
     # fetch the (non-tensor) kept columns once for the whole encoded dataset, sliced per chunk
     # below - mirrors the mean_RID_embedding slicing pattern already used in model_inference().
@@ -217,21 +222,23 @@ def pid_calibration(
             # repeat the encoded sequences for every candidate PID, do 1 combined forward call
             tiled_seq = seq.repeat(num_candidates, 1)
             tiled_label = label.repeat(num_candidates, 1)
-            tiled_rid_embed = mean_rid_embedding_t.unsqueeze(0).expand(chunk_size * num_candidates, -1)
             tiled_pid_ids = candidate_pid_tensor.repeat_interleave(chunk_size).to(device)
-            placeholder_rid_ids = torch.zeros_like(
-                tiled_pid_ids
-            )  # RID embedding is overridden via provided_cat_meta_embedding below, but placeholder tensor is required
 
-            categorical_metadata_tensors = [None, None]
+            categorical_metadata_tensors = [None] * n_categorical_features
             categorical_metadata_tensors[pid_feature_index] = tiled_pid_ids
-            categorical_metadata_tensors[rid_feature_index] = placeholder_rid_ids
+            provided_cat_meta_embedding = None
+            if rid_feature_index is not None:
+                # RID embedding is overridden via provided_cat_meta_embedding, but placeholder tensor is required
+                categorical_metadata_tensors[rid_feature_index] = torch.zeros_like(tiled_pid_ids)
+                provided_cat_meta_embedding = {
+                    rid_feature_index: mean_rid_embedding_t.unsqueeze(0).expand(chunk_size * num_candidates, -1)
+                }
 
             charge_prediction = model(
                 src=tiled_seq,
                 list_of_scalar_meta_tensors=None,
                 list_of_categorical_meta_tensors=categorical_metadata_tensors,
-                provided_cat_meta_embedding={rid_feature_index: tiled_rid_embed},
+                provided_cat_meta_embedding=provided_cat_meta_embedding,
             )
             # 1 loss value per sequence, no trimming, no weighting
             loss = calc_loss(

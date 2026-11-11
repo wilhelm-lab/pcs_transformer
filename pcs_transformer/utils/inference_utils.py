@@ -273,7 +273,7 @@ def _infer_group(
     tmp_dir: Path,
     group_df: pd.DataFrame,
     best_pid: int,
-    mean_rid_embedding: np.ndarray,
+    mean_rid_embedding: np.ndarray | None,
     inference_batch_size: int,
 ) -> pd.DataFrame:
     """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID.
@@ -284,7 +284,8 @@ def _infer_group(
         tmp_dir (Path): existing directory for the temporary dataset parquet of this group.
         group_df (pd.DataFrame): peptides & labels of the group.
         best_pid (int): calibrated PXD_id_int_categ to use.
-        mean_rid_embedding (np.ndarray): mean RID embedding, stand-in for the unknown raw file.
+        mean_rid_embedding (np.ndarray | None): mean RID embedding, stand-in for the unknown raw file; None for a
+            model w/o RID.
         inference_batch_size (int): batch size of the inference ChargeStateDataset.
 
     Returns:
@@ -299,16 +300,14 @@ def _infer_group(
     orig_pxd_id = group_df["PXD_id"].iloc[0]
     orig_rid = group_df["raw_file_int_categ"].iloc[0]
 
-    dataset_columns_to_keep = [
-        "modified_sequence",
-        "dominant_cs",
-        "mean_RID_embedding",
-    ]
+    dataset_columns_to_keep = ["modified_sequence", "dominant_cs"]
 
     df = group_df.copy()
     df["PXD_id_int_categ"] = best_pid
-    df["raw_file_int_categ"] = 0  # placeholder, RID embedding is handed over via mean_RID_embedding
-    df["mean_RID_embedding"] = [mean_rid_embedding.copy() for _ in range(len(df))]
+    if mean_rid_embedding is not None:
+        dataset_columns_to_keep.append("mean_RID_embedding")
+        df["raw_file_int_categ"] = 0  # placeholder, RID embedding is handed over via mean_RID_embedding
+        df["mean_RID_embedding"] = [mean_rid_embedding.copy() for _ in range(len(df))]
     file_path = tmp_dir / "group_inference_data.parquet"
     df.to_parquet(file_path)
 
@@ -351,16 +350,18 @@ def _infer_group(
                 "predicted_vector_entmax15": "csd_prediction",
             }
         )
-        # drop the unneeded columns
+        # drop the unneeded columns (mean_RID_embedding only exists for a model w/ RID)
         predictions = predictions.drop(
             ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
             axis=1,
+            errors="ignore",
         )
     elif config["model"]["model_flavour"] == "dominant":
         # dominant CS case: drop the unneeded columns
         predictions = predictions.drop(
             ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", "mean_RID_embedding"],
             axis=1,
+            errors="ignore",
         )
     else:
         raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")
@@ -482,7 +483,8 @@ def run_inference(
     E.g. holdout datasets not seen during training. For every group (default: PXD_id x raw file),
     pid_calibration() picks the known PID whose predictions best match the true CS labels
     (using a fixed mean RID embedding as a stand-in for the unknown raw file); then the whole group
-    is run through the model with this PID (and the same mean RID embedding). Peptides longer than the
+    is run through the model with this PID (and the same mean RID embedding). A model w/o RID (only PID as
+    metadata) is calibrated & run w/ the PID alone. Peptides longer than the
     maximum length of the model are not predicted: they are missing in the output & a warning reports how many.
 
     All groups are combined into ONE per-sequence table, which is saved to
@@ -560,10 +562,14 @@ def run_inference(
         ]
         return pd.DataFrame(columns=columns + (["csd_vector", "csd_prediction"] if flavour == "relative" else []))
 
-    dataset_kwargs = dataset_kwargs_from_config(config)
-    rid_index = dataset_kwargs["model_features"].index("raw_file_int_categ")
-    # mean RID embedding: stand-in for the (unknown) raw file identity during PID calibration & inference
-    mean_rid_embedding = compute_mean_categorical_embedding(model, rid_index)
+    model_features = dataset_kwargs_from_config(config)["model_features"]
+    # mean RID embedding: stand-in for the (unknown) raw file identity during PID calibration & inference;
+    # None for a model w/o RID (only PID as metadata)
+    mean_rid_embedding = (
+        compute_mean_categorical_embedding(model, model_features.index("raw_file_int_categ"))
+        if "raw_file_int_categ" in model_features
+        else None
+    )
     pids_known_to_model_map = load_known_pid_map(config)
 
     # same criterion as during training, but per sequence (reduction="none"), needed for PID calibration
