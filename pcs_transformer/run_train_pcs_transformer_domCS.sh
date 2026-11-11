@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-domCSsafety    # 40 combined datasets + PID meta data
+#SBATCH --job-name=cm-domCS    # 40 combined datasets + PID meta data
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -10,8 +10,8 @@
 #SBATCH --cpus-per-task=2     # is enough for the non-GPU things
 #SBATCH --mem=30GB              # job using combi of 47 datasets with CSDs agg. on proj. level has Maximum resident set size (kbytes): 4182328 = 4 GB
 #SBATCH --partition=shared-gpu   # shared-cpu   # the CPU queue  # shared-gpu
-#SBATCH --gpus=1
-
+#SBATCH --gres=gpu:1
+#SBATCH --qos=limitgpus
 
 # ================ SETUP ================ #
 
@@ -25,8 +25,8 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="domCSsafety"     # TODO change this if needed!
-PROJECTNAME="start_CSD"   # TODO change this if needed
+MODELNAME="cm-domCS"     # TODO change this if needed!
+PROJECTNAME="rerun_models_for_publ"   # TODO change this if needed
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -56,7 +56,7 @@ general:
     processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PIDRID_len40
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
-    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Try out different loss functions."
+    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Architecture B: d_model 64, 4 heads (16 dims each), ff_dim 256 (vs. 16 heads, ff_dim 32)."
     entity: "csd_pred"   # "evaaylaschroeder"
     name: $SPEC_ID
 data:
@@ -66,14 +66,14 @@ data:
     test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_test.parquet"
     shuffle: True       # new param, before was False (still the default value); dlomix only shuffles the training data (new order every epoch), never the validation data
     data_format: "parquet"
-    batch_size: 2048      # to be divisible with att. head number  <- there is an interplay between batch size & learning rate, bigger batches require larger learning rates
+    batch_size: 2048      # there is an interplay between batch size & learning rate, bigger batches require larger learning rates
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
     dataset_type: "pt"
     dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence', 'dominant_cs']  # to be able to map tables back to each other
 model:
     embedding_output_dim: 64
-    num_heads: 16                   # each attention head tends to a diff. part of the input (thus embedding dimensions & batch size must be divisible by num_heads)
-    ff_dim: 32
+    num_heads: 4                    # each attention head tends to a diff. part of the input; embedding_output_dim must be divisible by num_heads (16 dims per head)
+    ff_dim: 256                    # 4 x embedding_output_dim
     transformer_dropout: 0.1
     num_transformer_layers: 6
     num_charges: 6
@@ -110,7 +110,7 @@ loss:
         #scale_factor: 100
         #masking: False
         #combi_factor: 0.5
-    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during training, to avoid outliers having too much influence on the learning of the model. Dominant CS: the validation is never trimmed
+    loss_percentile_excl_from_mean: 0.03   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
     return_trimmed: True   # saves the trimmed training samples per epoch
     multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
@@ -122,7 +122,7 @@ training:
         #]   # or None
     # dominant CS: the early stopper & ReduceLROnPlateau monitor the MCC across the whole (untrimmed) validation set
     early_stopper:
-        patience: 20
+        patience: 12   #(2 × (scheduler patience + 1))
         min_delta: 0.001   # relative: the validation MCC must rise by >= 0.1 % (~0.0009 at MCC 0.89) to reset the patience; the best model state is kept regardless
     warmup:   # linear LR increase per batch before the lr_scheduler takes over; remove to disable
         epochs: 3
