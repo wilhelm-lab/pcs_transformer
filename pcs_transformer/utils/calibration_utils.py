@@ -89,7 +89,7 @@ def build_known_pid_map(proj_w_size_n_order: pd.DataFrame, n_known: int = 40) ->
 def select_calibration_peptides(
     orig_df: pd.DataFrame,
     n_calibration_peptides: int = 1000,
-    calibration_peptide_selection: str | None = None,
+    calibration_peptide_selection: str = "random",
     random_state: int = 42,
 ) -> pd.DataFrame:
     """Select the peptides of one dataset (e.g. 1 raw file) used for the calibration.
@@ -98,9 +98,9 @@ def select_calibration_peptides(
         orig_df (pd.DataFrame): peptides & labels of the dataset.
         n_calibration_peptides (int, optional): number of calibration peptides; datasets w/ at most this many
             peptides are used completely. Defaults to 1000.
-        calibration_peptide_selection (str, optional): "top_andromeda" (the peptides w/ the highest
-            min_andromeda_score) or "random" (random subset, `random_state`). Defaults to None: "top_andromeda", if
-            orig_df has a min_andromeda_score column, else "random".
+        calibration_peptide_selection (str, optional): "random" (random subset, `random_state`) or "top_andromeda"
+            (the peptides w/ the highest min_andromeda_score; not recommended: biased, e.g. towards 2+ & longer
+            peptides, so the calibration doesn't fit the other peptides). Defaults to "random".
         random_state (int, optional): random state of the random selection. Defaults to 42.
 
     Returns:
@@ -108,11 +108,9 @@ def select_calibration_peptides(
 
     Author: Ayla Schröder
     """
-    if calibration_peptide_selection is None:
-        calibration_peptide_selection = "top_andromeda" if "min_andromeda_score" in orig_df.columns else "random"
     if calibration_peptide_selection not in CALIBRATION_PEPTIDE_SELECTIONS:
         raise ValueError(
-            f"calibration_peptide_selection must be one of {CALIBRATION_PEPTIDE_SELECTIONS} or None, "
+            f"calibration_peptide_selection must be one of {CALIBRATION_PEPTIDE_SELECTIONS}, "
             f"not {calibration_peptide_selection}"
         )
     if len(orig_df) <= n_calibration_peptides:
@@ -320,33 +318,21 @@ def score_metadata_candidates(
     return pd.DataFrame(scores)
 
 
-def select_best_candidate(scores: pd.DataFrame, config: dict, selection_metric: str | None = None) -> int:
+def select_best_candidate(scores: pd.DataFrame, selection_metric: str = "mean_loss") -> int:
     """Position (row label) of the best candidate in a score table (see score_metadata_candidates()).
 
     Args:
         scores (pd.DataFrame): 1 row per candidate.
-        config (dict): parsed model config, for the default selection metric of the model flavour.
-        selection_metric (str, optional): "mcc" (highest) or "mean_loss" (lowest). Defaults to None: "mcc" for
-            the model flavour "dominant", "mean_loss" for "relative". Ties: the first row.
+        selection_metric (str, optional): "mean_loss" (lowest; continuous, less noisy) or "mcc" (highest). Defaults
+            to "mean_loss". Ties: the first row.
 
     Returns:
         int: row label of the best candidate
 
     Author: Ayla Schröder
     """
-    if selection_metric is None:
-        flavour = config["model"]["model_flavour"]
-        if flavour == "dominant":
-            selection_metric = "mcc"
-        elif flavour == "relative":
-            selection_metric = "mean_loss"
-        else:
-            raise ValueError(
-                f"""PID calibration only implemented for dominant CS and relative CSD flavours,
-                but model flavour is {flavour}"""
-            )
     if selection_metric not in SELECTION_METRICS:
-        raise ValueError(f"selection_metric must be one of {SELECTION_METRICS} or None, not {selection_metric}")
+        raise ValueError(f"selection_metric must be one of {SELECTION_METRICS}, not {selection_metric}")
     return scores["mcc"].idxmax() if selection_metric == "mcc" else scores["mean_loss"].idxmin()
 
 
@@ -359,12 +345,12 @@ def _calibrate(
     candidate_table: pd.DataFrame,
     file_stems: tuple[str, str],
     n_calibration_peptides: int,
-    calibration_peptide_selection: str | None,
+    calibration_peptide_selection: str,
     random_state: int,
     calibration_batch_size: int,
     save_intermediates: bool,
     criterion: torch.nn.Module | None,
-    selection_metric: str | None,
+    selection_metric: str,
 ) -> pd.DataFrame:
     """Shared part of pid_calibration() & rid_calibration(): calibration peptides -> scores of every candidate.
 
@@ -411,7 +397,7 @@ def _calibrate(
     for c in kept_columns[:3]:
         scores[f"orig_{c}"] = kept[f"orig_{c}"][0]
     scores["best"] = False
-    scores.loc[select_best_candidate(scores, config, selection_metric), "best"] = True
+    scores.loc[select_best_candidate(scores, selection_metric), "best"] = True
 
     if save_intermediates:
         # per (sequence, candidate) debug table, candidate-major like the forward calls
@@ -443,15 +429,15 @@ def pid_calibration(
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
     n_calibration_peptides: int = 1000,
-    calibration_peptide_selection: str | None = None,
-    selection_metric: str | None = None,
+    calibration_peptide_selection: str = "random",
+    selection_metric: str = "mean_loss",
     return_scores: bool = False,
 ) -> tuple[int, str] | tuple[int, str, pd.DataFrame]:
     """Calibrate the best-matching PID (project) for a dataset whose true PXD_id is unknown to the model.
 
     Runs a sample of up to n_calibration_peptides peptides from orig_df through the model once per PID known to
     the model (for a model w/ RID: holding RID fixed at a RID embedding, since the true raw file is unknown too),
-    and returns the PID that yields the best MCC (or loss) against the true labels.
+    and returns the PID that yields the lowest mean loss (or the best MCC) against the true labels.
 
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder (see load_model()).
@@ -481,13 +467,11 @@ def pid_calibration(
             (all_top1k_pept_preds.parquet) and per-candidate-PID (all_top1k_preds_avg.parquet)
             debug tables to outdir / "calibration_data". Neither is needed to compute the returned best PID -
             only enable this for debugging/inspecting individual candidates. Defaults to False.
-        criterion (torch.nn.Module, optional): loss with reduction="none", for the per-candidate loss (selection
-            by MCC by default). Defaults to None: built from the config's loss section, like during training.
+        criterion (torch.nn.Module, optional): loss with reduction="none", for the per-candidate loss (used for
+            the selection by default). Defaults to None: built from the config's loss section, like during training.
         n_calibration_peptides (int, optional): see select_calibration_peptides(). Defaults to 1000.
-        calibration_peptide_selection (str, optional): see select_calibration_peptides(). Defaults to None:
-            the top peptides by min_andromeda_score, if available, else random ones.
-        selection_metric (str, optional): see select_best_candidate(). Defaults to None: MCC for the model
-            flavour "dominant", mean loss for "relative".
+        calibration_peptide_selection (str, optional): see select_calibration_peptides(). Defaults to "random".
+        selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
         return_scores (bool, optional): additionally return the score table of all candidates. Defaults to False.
 
     Returns:
@@ -554,8 +538,8 @@ def rid_calibration(
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
     n_calibration_peptides: int = 1000,
-    calibration_peptide_selection: str | None = None,
-    selection_metric: str | None = None,
+    calibration_peptide_selection: str = "random",
+    selection_metric: str = "mean_loss",
     return_scores: bool = False,
 ) -> int | tuple[int, pd.DataFrame]:
     """Calibrate the best-matching RID (raw file known to the model) for a dataset whose raw file is unknown.

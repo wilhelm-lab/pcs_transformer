@@ -410,8 +410,8 @@ def _process_groups(
     known_rid_map: pd.DataFrame | None = None,
     calibrate_rid: bool = False,
     n_calibration_peptides: int = 1000,
-    calibration_peptide_selection: str | None = None,
-    selection_metric: str | None = None,
+    calibration_peptide_selection: str = "random",
+    selection_metric: str = "mean_loss",
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID (& RID) calibration & inference for a list of groups, one after the other, on the device of `model`.
 
@@ -545,8 +545,8 @@ def run_inference(
     project_mean_rid: bool = False,
     calibrate_rid: bool = False,
     n_calibration_peptides: int = 1000,
-    calibration_peptide_selection: str | None = None,
-    selection_metric: str | None = None,
+    calibration_peptide_selection: str = "random",
+    selection_metric: str = "mean_loss",
 ) -> pd.DataFrame:
     """PID (& RID) calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
@@ -602,12 +602,10 @@ def run_inference(
             known raw files of the calibrated project (see load_known_rid_map()). Defaults to False.
         n_calibration_peptides (int, optional): number of calibration peptides per group, see
             select_calibration_peptides(). Defaults to 1000.
-        calibration_peptide_selection (str, optional): "top_andromeda" or "random" (random_state), see
-            select_calibration_peptides(). Defaults to None: "top_andromeda", if the data has a min_andromeda_score
-            column, else "random".
-        selection_metric (str, optional): "mcc" or "mean_loss" on the calibration peptides, see
-            select_best_candidate(). Defaults to None: MCC for the model flavour "dominant", mean loss for
-            "relative".
+        calibration_peptide_selection (str, optional): "random" (random_state) or "top_andromeda", see
+            select_calibration_peptides(). Defaults to "random".
+        selection_metric (str, optional): "mean_loss" or "mcc" on the calibration peptides, see
+            select_best_candidate(). Defaults to "mean_loss".
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
