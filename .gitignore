@@ -15,6 +15,8 @@ build/*
 !*.toml
 
 !requirements_frozen.txt
+# package data (known PIDs / RIDs fallbacks), see pyproject.toml
+!pcs_transformer/resources/*.csv
 
 # ...even if they are in subdirectories
 !*/
