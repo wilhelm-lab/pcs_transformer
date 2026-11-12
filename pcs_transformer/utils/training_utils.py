@@ -811,3 +811,35 @@ def save_known_pids(config: dict) -> None:
 
     known = known.drop_duplicates().sort_values("PXD_id_int_categ")
     known.to_csv(Path(config["general"]["output_dir"]) / "known_pids.csv", index=False)
+
+
+def save_known_rids(config: dict) -> None:
+    """Save the raw files (RIDs) the model is trained on, w/ their project, as `known_rids.csv` in the output dir as
+    defined in the config.
+
+    Needed later for the RID calibration of unseen datasets (see calibration_utils.load_known_rid_map()).
+    Reads only the columns PXD_id, PXD_id_int_categ, raw_file & raw_file_int_categ from the training data. Skipped,
+    if the model doesn't use RID as metadata.
+
+    Args:
+        config (dict): parsed config (see load_n_parse_config()).
+
+    Author:
+        Ayla Schröder
+    """
+    if "raw_file_int_categ" not in (config["shared_of_data_n_training"]["model_features"] or []):
+        print("RID is not a model feature - known_rids.csv not written")
+        return
+
+    columns = ["PXD_id", "PXD_id_int_categ", "raw_file", "raw_file_int_categ"]
+    data_source = config["data"]["data_source"]
+    if config["data"]["data_format"] == "parquet":
+        known = pd.read_parquet(data_source, columns=columns)
+    elif config["data"]["data_format"] == "csv":
+        known = pd.read_csv(data_source, usecols=columns)
+    else:
+        print(f"data_format {config['data']['data_format']} not supported - known_rids.csv not written")
+        return
+
+    known = known.drop_duplicates().sort_values("raw_file_int_categ")
+    known.to_csv(Path(config["general"]["output_dir"]) / "known_rids.csv", index=False)

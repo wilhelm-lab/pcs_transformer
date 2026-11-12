@@ -2,7 +2,7 @@
 
 Two levels:
 * model_inference(): run a trained model on one dlomix ChargeStateDataset -> per-sequence table w/ predictions.
-* run_inference(): PID calibration + inference for a whole table of (holdout) datasets whose true
+* run_inference(): PID (& RID) calibration + inference for a whole table of (holdout) datasets whose true
   PXD_id (project ID) & raw file ID is unknown to the trained model. Collects all groups in ONE per-sequence table.
   Evaluation of that table happens outside, see evaluation_utils.evaluate_predictions_per_group().
 
@@ -27,9 +27,17 @@ from dlomix.data.charge_state import ChargeStateDataset
 from entmax import entmax15
 
 from .._worker_init import silent_import_utils
-from .calibration_utils import load_known_pid_map, pid_calibration, split_off_too_long_peptides
+from .calibration_utils import (
+    default_criterion,
+    load_known_pid_map,
+    load_known_rid_map,
+    pid_calibration,
+    project_mean_rid_embeddings,
+    rid_calibration,
+    select_calibration_peptides,
+    split_off_too_long_peptides,
+)
 from .config_utils import dataset_kwargs_from_config, max_residues_from_config
-from .loss_utils import initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
 
@@ -275,18 +283,24 @@ def _infer_group(
     best_pid: int,
     mean_rid_embedding: np.ndarray | None,
     inference_batch_size: int,
+    best_rid: int | None = None,
+    calibration_index: pd.Index | None = None,
 ) -> pd.DataFrame:
-    """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID.
+    """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID (& RID).
 
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder.
         config (dict): parsed model config (see load_n_parse_config()).
         tmp_dir (Path): existing directory for the temporary dataset parquet of this group.
         group_df (pd.DataFrame): peptides & labels of the group.
-        best_pid (int): calibrated PXD_id_int_categ to use.
-        mean_rid_embedding (np.ndarray | None): mean RID embedding, stand-in for the unknown raw file; None for a
-            model w/o RID.
+        best_pid (int): calibrated PXD_id_int_categ to use (for a model w/o PID only reported).
+        mean_rid_embedding (np.ndarray | None): RID embedding as stand-in for the unknown raw file (e.g. the mean
+            RID embedding), used if best_rid is None; None for a model w/o RID.
         inference_batch_size (int): batch size of the inference ChargeStateDataset.
+        best_rid (int, optional): calibrated raw_file_int_categ to use instead of mean_rid_embedding. Defaults to
+            None.
+        calibration_index (pd.Index, optional): index (in group_df) of the calibration peptides, marked in the
+            column calibration_peptide. Defaults to None (column not added).
 
     Returns:
         pd.DataFrame: final per-sequence table of the group, see run_inference().
@@ -295,6 +309,7 @@ def _infer_group(
     """
     dataset_kwargs = dataset_kwargs_from_config(config)
     label_column = dataset_kwargs["label_column"]
+    has_pid = "PXD_id_int_categ" in (dataset_kwargs["model_features"] or [])
 
     # the original identifiers of the group, the inference table below carries placeholders instead
     orig_pxd_id = group_df["PXD_id"].iloc[0]
@@ -304,10 +319,17 @@ def _infer_group(
 
     df = group_df.copy()
     df["PXD_id_int_categ"] = best_pid
-    if mean_rid_embedding is not None:
-        dataset_columns_to_keep.append("mean_RID_embedding")
-        df["raw_file_int_categ"] = 0  # placeholder, RID embedding is handed over via mean_RID_embedding
-        df["mean_RID_embedding"] = [mean_rid_embedding.copy() for _ in range(len(df))]
+    if best_rid is not None:
+        df["raw_file_int_categ"] = best_rid
+    elif mean_rid_embedding is not None:
+        # model_inference() convention: "mean_RID_embedding" = RID after PID, "best_RID_embedding" alone = RID only
+        embedding_column = "mean_RID_embedding" if has_pid else "best_RID_embedding"
+        dataset_columns_to_keep.append(embedding_column)
+        df["raw_file_int_categ"] = 0  # placeholder, RID embedding is handed over via the embedding column
+        df[embedding_column] = [mean_rid_embedding.copy() for _ in range(len(df))]
+    if calibration_index is not None:
+        df["calibration_peptide"] = df.index.isin(calibration_index)
+        dataset_columns_to_keep.append("calibration_peptide")
     file_path = tmp_dir / "group_inference_data.parquet"
     df.to_parquet(file_path)
 
@@ -341,7 +363,10 @@ def _infer_group(
     predictions["PXD_id"] = orig_pxd_id
     predictions["raw_file_int_categ"] = orig_rid
     predictions["inference_pid"] = int(best_pid)
+    if best_rid is not None:
+        predictions["inference_rid"] = int(best_rid)
 
+    unneeded_embeddings = ["mean_RID_embedding", "best_RID_embedding"]
     if config["model"]["model_flavour"] == "relative":
         # CSD case: label & prediction as vectors in probability space
         predictions = predictions.rename(
@@ -350,16 +375,16 @@ def _infer_group(
                 "predicted_vector_entmax15": "csd_prediction",
             }
         )
-        # drop the unneeded columns (mean_RID_embedding only exists for a model w/ RID)
+        # drop the unneeded columns (the RID embeddings only exist for a model w/ RID)
         predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", "mean_RID_embedding"],
+            ["predicted_vector_logits", "predicted_vector_softmax", *unneeded_embeddings],
             axis=1,
             errors="ignore",
         )
     elif config["model"]["model_flavour"] == "dominant":
         # dominant CS case: drop the unneeded columns
         predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", "mean_RID_embedding"],
+            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", *unneeded_embeddings],
             axis=1,
             errors="ignore",
         )
@@ -376,14 +401,19 @@ def _process_groups(
     jobs: list[tuple[int, str, pd.DataFrame]],
     n_groups: int,
     pids_known_to_model_map: dict,
-    mean_rid_embedding: np.ndarray,
+    mean_rid_embedding: np.ndarray | dict | None,
     criterion: torch.nn.Module,
     random_state: int,
     calibration_batch_size: int,
     inference_batch_size: int,
     keep_intermediates: bool = False,
+    known_rid_map: pd.DataFrame | None = None,
+    calibrate_rid: bool = False,
+    n_calibration_peptides: int = 1000,
+    calibration_peptide_selection: str | None = None,
+    selection_metric: str | None = None,
 ) -> list[tuple[int, pd.DataFrame]]:
-    """PID calibration & inference for a list of groups, one after the other, on the device of `model`.
+    """PID (& RID) calibration & inference for a list of groups, one after the other, on the device of `model`.
 
     Args:
         model (torch.nn.Module): trained model, already on the device to use.
@@ -391,14 +421,31 @@ def _process_groups(
         tmp_root (Path): existing directory; every group gets its own subfolder.
         jobs (list): (position of the group in the overall group list, group name, group table).
         n_groups (int): overall number of groups, only for the progress print.
-        pids_known_to_model_map, mean_rid_embedding, criterion, random_state,
-        calibration_batch_size, inference_batch_size: see run_inference().
+        mean_rid_embedding (np.ndarray | dict | None): RID stand-in, 1 embedding for all projects or
+            {PXD_id_int_categ: embedding} per project, see pid_calibration().
+        known_rid_map (pd.DataFrame, optional): known RIDs w/ their project (see load_known_rid_map()), needed for
+            calibrate_rid.
+        pids_known_to_model_map, criterion, random_state, calibration_batch_size, inference_batch_size,
+        keep_intermediates, calibrate_rid, n_calibration_peptides, calibration_peptide_selection,
+        selection_metric: see run_inference().
 
     Returns:
         list[tuple[int, pd.DataFrame]]: (position of the group, per-sequence table of the group, see _infer_group())
 
     Author: Ayla Schröder
     """
+    has_pid = "PXD_id_int_categ" in (dataset_kwargs_from_config(config)["model_features"] or [])
+    calibration_kwargs = dict(
+        model=model,
+        config=config,
+        random_state=random_state,
+        calibration_batch_size=calibration_batch_size,
+        save_intermediates=keep_intermediates,
+        criterion=criterion,
+        n_calibration_peptides=n_calibration_peptides,
+        calibration_peptide_selection=calibration_peptide_selection,
+        selection_metric=selection_metric,
+    )
     results = []
     for group_pos, group_name, group_df in jobs:
         print(f"[{group_pos + 1}/{n_groups}] {group_name}: {group_df.shape}")
@@ -406,19 +453,33 @@ def _process_groups(
         group_tmp_dir = tmp_root / group_name
         group_tmp_dir.mkdir(parents=True, exist_ok=True)
 
-        best_pid, _ = pid_calibration(
-            model=model,
-            config=config,
+        # the same calibration peptides for the PID & the RID calibration, marked in the output
+        calibration_df = select_calibration_peptides(
+            group_df, n_calibration_peptides, calibration_peptide_selection, random_state
+        )
+        best_pid, best_pxd_id = pid_calibration(
             outdir=group_tmp_dir,
-            orig_df=group_df,
+            orig_df=calibration_df,
             pids_known_to_model_map=pids_known_to_model_map,
             mean_rid_embedding=mean_rid_embedding,
-            random_state=random_state,
-            calibration_batch_size=calibration_batch_size,
-            save_intermediates=keep_intermediates,
-            criterion=criterion,
+            **calibration_kwargs,
         )
-        print(f"{group_name}: RUNNING INFERENCE WITH PID:", best_pid)
+        best_rid = None
+        if calibrate_rid:
+            candidate_rids = known_rid_map.loc[known_rid_map.PXD_id_int_categ == best_pid, "raw_file_int_categ"]
+            best_rid = rid_calibration(
+                outdir=group_tmp_dir,
+                orig_df=calibration_df,
+                candidate_rids=candidate_rids,
+                pid=best_pid if has_pid else None,
+                **calibration_kwargs,
+            )
+            print(
+                f"{group_name}: RUNNING INFERENCE WITH PID: {best_pid} ({best_pxd_id}), RID: {best_rid} "
+                f"(of {len(candidate_rids)} candidates)"
+            )
+        else:
+            print(f"{group_name}: RUNNING INFERENCE WITH PID:", best_pid)
 
         results.append(
             (
@@ -429,8 +490,12 @@ def _process_groups(
                     tmp_dir=group_tmp_dir,
                     group_df=group_df,
                     best_pid=best_pid,
-                    mean_rid_embedding=mean_rid_embedding,
+                    mean_rid_embedding=(
+                        mean_rid_embedding[best_pid] if isinstance(mean_rid_embedding, dict) else mean_rid_embedding
+                    ),
                     inference_batch_size=inference_batch_size,
+                    best_rid=best_rid,
+                    calibration_index=calibration_df.index,
                 ),
             )
         )
@@ -477,14 +542,23 @@ def run_inference(
     keep_intermediates: bool = False,
     devices: Sequence[str | torch.device] | None = None,
     min_groups_per_worker: int = 4,
+    project_mean_rid: bool = False,
+    calibrate_rid: bool = False,
+    n_calibration_peptides: int = 1000,
+    calibration_peptide_selection: str | None = None,
+    selection_metric: str | None = None,
 ) -> pd.DataFrame:
-    """PID calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
+    """PID (& RID) calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
     E.g. holdout datasets not seen during training. For every group (default: PXD_id x raw file),
     pid_calibration() picks the known PID whose predictions best match the true CS labels
-    (using a fixed mean RID embedding as a stand-in for the unknown raw file); then the whole group
-    is run through the model with this PID (and the same mean RID embedding). A model w/o RID (only PID as
-    metadata) is calibrated & run w/ the PID alone. Peptides longer than the
+    (using a fixed RID embedding as a stand-in for the unknown raw file: the mean of all learned RID embeddings or,
+    w/ project_mean_rid, the mean RID embedding of the candidate project's raw files); then the whole group
+    is run through the model with this PID (and the same RID embedding). With calibrate_rid, rid_calibration()
+    additionally picks the best of the known raw files of the calibrated project (on the same calibration
+    peptides) & the group is run w/ this PID & RID. A model w/o RID (only PID as metadata) is calibrated & run w/
+    the PID alone; a model w/o PID (only RID) represents every project by the mean RID embedding of its raw files.
+    Peptides longer than the
     maximum length of the model are not predicted: they are missing in the output & a warning reports how many.
 
     All groups are combined into ONE per-sequence table, which is saved to
@@ -520,14 +594,30 @@ def run_inference(
             Results are identical to the sequential run, in the same order. Uses the "spawn" start
             method: in a script, call run_inference() under `if __name__ == "__main__":`.
         min_groups_per_worker (int, optional): see devices. Defaults to 4.
+        project_mean_rid (bool, optional): model w/ PID & RID: in the PID calibration (& the inference w/o
+            calibrate_rid), represent the unknown raw file by the mean RID embedding of the candidate project's
+            raw files instead of the mean of all learned RID embeddings. Always the case for a model w/o PID.
+            Defaults to False.
+        calibrate_rid (bool, optional): model w/ RID: after the PID calibration, calibrate the RID among the
+            known raw files of the calibrated project (see load_known_rid_map()). Defaults to False.
+        n_calibration_peptides (int, optional): number of calibration peptides per group, see
+            select_calibration_peptides(). Defaults to 1000.
+        calibration_peptide_selection (str, optional): "top_andromeda" or "random" (random_state), see
+            select_calibration_peptides(). Defaults to None: "top_andromeda", if the data has a min_andromeda_score
+            column, else "random".
+        selection_metric (str, optional): "mcc" or "mean_loss" on the calibration peptides, see
+            select_best_candidate(). Defaults to None: MCC for the model flavour "dominant", mean loss for
+            "relative".
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
-            PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, inference_pid,
-            predicted_dom_cs (1-based). Additionally for CSD (flavour "relative"): csd_vector
-            (label) and csd_prediction (entmax15-normalized prediction, probability space).
+            PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, calibration_peptide, inference_pid,
+            predicted_dom_cs (1-based); w/ calibrate_rid also inference_rid. Additionally for CSD (flavour
+            "relative"): csd_vector (label) and csd_prediction (entmax15-normalized prediction, probability space).
             PXD_id & raw_file_int_categ are the original identifiers of the input data;
-            inference_pid is the calibrated PXD_id_int_categ.
+            inference_pid (inference_rid) is the calibrated PXD_id_int_categ (raw_file_int_categ);
+            calibration_peptide marks the peptides used for the calibration (evaluate on the others for an
+            unbiased evaluation).
 
     Author: Ayla Schröder
     """
@@ -557,29 +647,32 @@ def run_inference(
             "raw_file_int_categ",
             "modified_sequence",
             "dominant_cs",
+            "calibration_peptide",
             "inference_pid",
             "predicted_dom_cs",
-        ]
+        ] + (["inference_rid"] if calibrate_rid else [])
         return pd.DataFrame(columns=columns + (["csd_vector", "csd_prediction"] if flavour == "relative" else []))
 
-    model_features = dataset_kwargs_from_config(config)["model_features"]
-    # mean RID embedding: stand-in for the (unknown) raw file identity during PID calibration & inference;
-    # None for a model w/o RID (only PID as metadata)
-    mean_rid_embedding = (
-        compute_mean_categorical_embedding(model, model_features.index("raw_file_int_categ"))
-        if "raw_file_int_categ" in model_features
-        else None
+    model_features = dataset_kwargs_from_config(config)["model_features"] or []
+    has_pid, has_rid = "PXD_id_int_categ" in model_features, "raw_file_int_categ" in model_features
+    if calibrate_rid and not has_rid:
+        raise ValueError("calibrate_rid needs a model w/ RID")
+    # known raw files w/ their project: for the project-specific mean RID embeddings & the RID calibration
+    known_rid_map = (
+        load_known_rid_map(config) if has_rid and (project_mean_rid or calibrate_rid or not has_pid) else None
     )
+    # RID embedding: stand-in for the (unknown) raw file identity during PID calibration & inference;
+    # None for a model w/o RID (only PID as metadata)
+    if not has_rid:
+        mean_rid_embedding = None
+    elif project_mean_rid or not has_pid:
+        mean_rid_embedding = project_mean_rid_embeddings(model, config, known_rid_map)
+    else:
+        mean_rid_embedding = compute_mean_categorical_embedding(model, model_features.index("raw_file_int_categ"))
     pids_known_to_model_map = load_known_pid_map(config)
 
-    # same criterion as during training, but per sequence (reduction="none"), needed for PID calibration
-    # (no "loss" section in the config -> loss_method None: default loss of the model flavour)
-    loss_config = config.get("loss", {})
-    criterion = initialize_loss_criterion(
-        loss_name=loss_config.get("loss_method"),
-        loss_params={**loss_config.get("loss_params", {}), "reduction": "none"},
-        model_flavour=flavour,
-    )
+    # same criterion as during training, but per sequence (reduction="none"), needed for the calibration
+    criterion = default_criterion(config)
 
     # everything temporary lives in one private folder, which is the only thing deleted afterwards
     tmp_root = outdir / "_tmp_run_inference"
@@ -604,6 +697,11 @@ def run_inference(
             calibration_batch_size=calibration_batch_size,
             inference_batch_size=inference_batch_size,
             keep_intermediates=keep_intermediates,
+            known_rid_map=known_rid_map,
+            calibrate_rid=calibrate_rid,
+            n_calibration_peptides=n_calibration_peptides,
+            calibration_peptide_selection=calibration_peptide_selection,
+            selection_metric=selection_metric,
         )
 
         n_workers = 1

@@ -5,6 +5,7 @@ Author: Ayla Schröder
 """
 
 from pathlib import Path
+from typing import Iterable
 
 import numpy as np
 import torch
@@ -76,7 +77,9 @@ def get_categorical_embedding_weights(model: torch.nn.Module, feature_index: int
     return cat_meta_emb[feature_index].weight.detach().cpu().numpy()
 
 
-def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: int) -> np.ndarray:
+def compute_mean_categorical_embedding(
+    model: torch.nn.Module, feature_index: int, categories: Iterable[int] | None = None
+) -> np.ndarray:
     """Compute the mean embedding (across all learned categories) for one categorical metadata
     feature of a trained model.
 
@@ -96,6 +99,9 @@ def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: in
             This must match the index convention used by
             pcs_transformer.utils.inference_utils.model_inference (index 0 = PID-alone or
             PID-then-RID, index 1 = RID-after-PID).
+        categories (Iterable[int], optional): only the mean of these categories (rows), e.g. the RIDs of 1
+            project for a project-specific mean RID embedding. Defaults to None: all learned categories (see
+            above).
 
     Returns:
         np.ndarray: mean embedding vector, shape (metadata_embedding_dim,).
@@ -104,6 +110,8 @@ def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: in
     """
     # mean computed w/ torch (not numpy) to keep the exact float32 results of earlier versions
     weights = get_categorical_embedding_weights(model, feature_index)
+    if categories is not None:
+        return torch.from_numpy(weights[np.asarray(list(categories), dtype=np.int64)]).mean(dim=0).numpy()
     if not model.legacy_architecture:
         weights = weights[1:]  # row 0: untrained unknown token
     return torch.from_numpy(weights).mean(dim=0).numpy()

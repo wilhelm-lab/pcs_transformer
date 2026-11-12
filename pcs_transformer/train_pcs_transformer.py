@@ -32,6 +32,7 @@ from pcs_transformer.utils import (
     model_summary_n_graph,
     save_checkpoint,
     save_known_pids,
+    save_known_rids,
     set_seed,
     train_one_epoch,
     validate_one_epoch,
@@ -297,8 +298,10 @@ if __name__ == "__main__":
     yaml.dump(config, file)
     file.close()
 
-    # save the projects (PIDs) known to the model, needed later for PID calibration of unseen data
+    # the projects (PIDs) known to the model, needed later for PID calibration of unseen data
     save_known_pids(config)
+    # the raw files (RIDs) known to the model, needed later for RID calibration of unseen data
+    save_known_rids(config)
 
     # actual model training & validation
     train_val_pipeline(hyperparameters=config)
