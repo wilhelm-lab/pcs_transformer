@@ -31,7 +31,7 @@ import torch
 from dlomix.data.charge_state import ChargeStateDataset
 
 from .config_utils import dataset_kwargs_from_config, max_residues_from_config
-from .evaluation_utils import global_multiclass_classification_eval_metrices
+from .evaluation_utils import dominant_cs_mcc
 from .loss_utils import calc_loss, initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding, get_categorical_embedding_weights
 
@@ -46,6 +46,8 @@ PID_FEATURE = "PXD_id_int_categ"
 RID_FEATURE = "raw_file_int_categ"
 CALIBRATION_PEPTIDE_SELECTIONS = ("top_andromeda", "random")
 SELECTION_METRICS = ("mcc", "mean_loss")
+# calibration levels of select_calibration_levels()
+CALIBRATION_LEVELS = ("L0", "L1a", "L1b", "L2")
 
 
 def split_off_too_long_peptides(orig_df: pd.DataFrame, config: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -296,25 +298,15 @@ def score_metadata_candidates(
             label_vectors.to(logits.dtype).repeat_interleave(n_candidates, dim=0),
             criterion,
         )
-        # pandas mean/median per candidate (as before the refactoring), 1 column per candidate
+        # pandas mean/median per candidate, 1 column per candidate
         loss = pd.DataFrame(loss.view(n_seq, n_candidates).numpy())
         if "mean_loss" in metrics:
             scores["mean_loss"] = loss.mean(axis=0).values
         if "median_loss" in metrics:
             scores["median_loss"] = loss.median(axis=0).values
     if "mcc" in metrics:
-        actual_cs = torch.tensor(np.asarray(dominant_cs)) - 1.0  # 0-based, as expected by MCC
-        predicted_cs = torch.argmax(logits, dim=2).double()  # (n_seq, n_candidates), 0-based
-        scores["mcc"] = [
-            global_multiclass_classification_eval_metrices(
-                outpath=None,
-                predicted_label=predicted_cs[:, c],
-                actual_label=actual_cs,
-                global_eval_metrics={"mcc": 0.0},
-                nr_of_charge_states=num_charges,
-            )["mcc"].item()
-            for c in range(n_candidates)
-        ]
+        predicted_cs = torch.argmax(logits, dim=2) + 1  # (n_seq, n_candidates), 1-based
+        scores["mcc"] = [dominant_cs_mcc(predicted_cs[:, c], dominant_cs, num_charges) for c in range(n_candidates)]
     return pd.DataFrame(scores)
 
 
@@ -334,6 +326,136 @@ def select_best_candidate(scores: pd.DataFrame, selection_metric: str = "mean_lo
     if selection_metric not in SELECTION_METRICS:
         raise ValueError(f"selection_metric must be one of {SELECTION_METRICS}, not {selection_metric}")
     return scores["mcc"].idxmax() if selection_metric == "mcc" else scores["mean_loss"].idxmin()
+
+
+def metadata_candidate_table(
+    model: torch.nn.Module, config: dict, kinds: Sequence[str] = ("level0", "project", "raw_file")
+) -> tuple[pd.DataFrame, dict]:
+    """All metadata candidates of a model w/ PID and/or RID, e.g. to predict holdout peptides once w/ every candidate
+    (predict_metadata_candidates()) & calibrate on these predictions (select_calibration_levels()).
+
+    Candidate kinds:
+        level0    1 candidate: the mean of all learned embeddings of every feature (no information)
+        project   1 per known project: its PID & (model w/ RID) the mean RID embedding of its raw files
+        raw_file  1 per known raw file: its RID & (model w/ PID) the PID of its project (only for a model w/ RID)
+
+    Args:
+        model (torch.nn.Module): trained model.
+        config (dict): parsed model config.
+        kinds (Sequence[str], optional): candidate kinds to include, in this order. Defaults to all 3.
+
+    Returns:
+        tuple[pd.DataFrame, dict]: 1 row per candidate (kind, pid, PXD_id, rid; -1 / "mean" where not applicable) &
+            {feature: candidate embeddings, shape (n_candidates, embedding dim)} for predict_metadata_candidates()
+
+    Author: Ayla Schröder
+    """
+    features = _categorical_features(config)
+    has_rid = RID_FEATURE in features
+    pid_map = load_known_pid_map(config)
+    projects = pd.DataFrame({"PXD_id": list(pid_map), "pid": list(pid_map.values())}).sort_values("pid")
+    rows = {
+        "level0": pd.DataFrame({"kind": ["level0"], "pid": [-1], "PXD_id": ["mean"], "rid": [-1]}),
+        "project": projects.assign(kind="project", rid=-1),
+    }
+    if has_rid:
+        known = load_known_rid_map(config)
+        if set(known[PID_FEATURE]) != set(projects.pid):
+            raise ValueError("the known raw files & the known projects don't match")
+        rows["raw_file"] = known.rename(columns={PID_FEATURE: "pid", RID_FEATURE: "rid"})[
+            ["PXD_id", "pid", "rid"]
+        ].assign(kind="raw_file")
+    elif "raw_file" in kinds:
+        kinds = [k for k in kinds if k != "raw_file"]  # a model w/o RID has no raw file candidates
+    table = pd.concat([rows[k] for k in kinds], ignore_index=True)[["kind", "pid", "PXD_id", "rid"]]
+
+    embeddings = {}
+    for idx, feature in enumerate(features):
+        weights = get_categorical_embedding_weights(model, idx)
+        if feature == PID_FEATURE:
+            emb = weights[table.pid.clip(lower=0).values]
+        else:
+            emb = weights[table.rid.clip(lower=0).values]
+            is_project = (table.kind == "project").values
+            if is_project.any():
+                project_means = project_mean_rid_embeddings(model, config, load_known_rid_map(config))
+                emb[is_project] = np.stack([project_means[p] for p in table.pid[is_project]])
+        emb[(table.kind == "level0").values] = compute_mean_categorical_embedding(model, idx)
+        embeddings[feature] = emb
+    return table, embeddings
+
+
+def select_calibration_levels(
+    logits: torch.Tensor,
+    label_vectors: torch.Tensor,
+    dominant_cs: np.ndarray,
+    candidate_table: pd.DataFrame,
+    is_calibration: np.ndarray,
+    criterion: torch.nn.Module,
+    num_charges: int,
+    selection_metric: str = "mean_loss",
+) -> dict:
+    """Chosen metadata candidate per calibration level for 1 dataset (e.g. 1 raw file), from the predictions of its
+    peptides w/ every candidate (see metadata_candidate_table() & predict_metadata_candidates()).
+
+    Levels (only those whose candidate kinds are in candidate_table):
+        L0   no calibration: the level0 candidate (mean embeddings)
+        L1a  PID calibration: the best project on the calibration peptides
+        L1b  + RID calibration: the best raw file of the project chosen in L1a on the calibration peptides (w/o raw
+             file candidates: = L1a)
+        L2   best candidate on all peptides (calibration + non-calibration peptides): the best raw file (w/o raw file
+             candidates: the best project) - upper bound of the calibration
+
+    Args:
+        logits (torch.Tensor): predictions of the dataset's peptides, shape (n_peptides, n_candidates, num_charges)
+        label_vectors (torch.Tensor): labels, shape (n_peptides, num_charges)
+        dominant_cs (np.ndarray): true dominant CS (1-based), shape (n_peptides,)
+        candidate_table (pd.DataFrame): 1 row per candidate (columns kind & pid), see metadata_candidate_table()
+        is_calibration (np.ndarray): boolean mask of the calibration peptides, shape (n_peptides,)
+        criterion (torch.nn.Module): loss w/ reduction="none" (see default_criterion())
+        num_charges (int): number of charge states
+        selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
+
+    Returns:
+        dict: {level: position of the chosen candidate in candidate_table}
+
+    Author: Ayla Schröder
+    """
+    masks = {
+        "calib": torch.as_tensor(np.asarray(is_calibration, dtype=bool)),
+        "all": torch.ones(len(dominant_cs), dtype=torch.bool),
+    }
+    metrics = ("mean_loss",) if selection_metric == "mean_loss" else ("mcc",)
+
+    def best(part: str, candidates: np.ndarray) -> int:
+        """position of the best of the candidates on the calibration ("calib") or all ("all") peptides"""
+        mask = masks[part]
+        scores = score_metadata_candidates(
+            logits[mask][:, candidates],
+            label_vectors[mask],
+            np.asarray(dominant_cs)[mask.numpy()],
+            criterion,
+            num_charges,
+            metrics=metrics,
+        ).set_index(pd.Index(candidates))
+        return int(select_best_candidate(scores, selection_metric))
+
+    is_kind = {kind: np.flatnonzero(candidate_table.kind.values == kind) for kind in candidate_table.kind.unique()}
+    chosen = {}
+    if "level0" in is_kind:
+        chosen["L0"] = int(is_kind["level0"][0])
+    if "project" in is_kind:
+        chosen["L1a"] = best("calib", is_kind["project"])
+        if "raw_file" in is_kind:
+            raw_files = is_kind["raw_file"]
+            same_project = raw_files[candidate_table.pid.values[raw_files] == candidate_table.pid.iloc[chosen["L1a"]]]
+            chosen["L1b"] = best("calib", same_project)
+        else:
+            chosen["L1b"] = chosen["L1a"]
+    finest = "raw_file" if "raw_file" in is_kind else "project"
+    if finest in is_kind:
+        chosen["L2"] = best("all", is_kind[finest])
+    return chosen
 
 
 def _calibrate(

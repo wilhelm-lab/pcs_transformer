@@ -1,7 +1,8 @@
-"""custom loss methods developed during MP25 & adjusted to allow for no loss reduction
+"""custom loss functions for charge state distributions (CSD), all w/ the reductions "mean", "sum" & "none"
 
 Author: Ayla Schröder
 """
+
 from functools import partial
 
 import torch
@@ -40,12 +41,15 @@ class EuclideanDistanceLoss(nn.Module):
             - "mean": Returns mean loss.
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss.
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
 
     Author:
         Ayla Schröder
     """
 
     def __init__(self, reduction, normalization):
+        """Args: see the class docstring."""
         super().__init__()
 
         # normalization to have both tensors in probability space
@@ -93,15 +97,19 @@ class AdjustedMSELoss(nn.Module):
             - "mean": Returns mean loss.
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss. Defaults to "mean".
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         scale_factor (float, optional): Factor by which to scale the prediction & label.
             Defaults to 1.
-        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for
+            at least one of the vectors. Defaults to False.
 
     Author:
         Ayla Schröder
     """
 
     def __init__(self, reduction, normalization, scale_factor=1, masking=False):
+        """Args: see the class docstring."""
         super().__init__()
         self.scale_factor = scale_factor
         self.masking = masking
@@ -146,8 +154,7 @@ class AdjustedMSELoss(nn.Module):
                 zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
                 count_non_zero = zero_mask.sum(dim=1)
                 loss_per_seq = loss.sum(dim=1) / (
-                    count_non_zero
-                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                    count_non_zero + 1e-8  # to avoid division by zero in case prediction is totally off
                 )
 
         return loss_per_seq
@@ -162,15 +169,19 @@ class AdjustedMAELoss(nn.Module):
             - "mean": Returns mean loss.
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss. Defaults to "mean".
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         scale_factor (float, optional): Factor by which to scale the prediction & label.
             Defaults to 1.
-        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for at least one of the vectors. Defaults to False.
+        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for
+            at least one of the vectors. Defaults to False.
 
     Author:
         Ayla Schröder
     """
 
     def __init__(self, reduction, normalization, scale_factor=1, masking=False):
+        """Args: see the class docstring."""
         super().__init__()
         self.scale_factor = scale_factor
         self.masking = masking
@@ -216,8 +227,7 @@ class AdjustedMAELoss(nn.Module):
                 zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
                 count_non_zero = zero_mask.sum(dim=1)
                 loss_per_seq = loss.sum(dim=1) / (
-                    count_non_zero
-                    + 1e-8  # to avoid division by zero in case prediction is totally off
+                    count_non_zero + 1e-8  # to avoid division by zero in case prediction is totally off
                 )
 
         return loss_per_seq
@@ -234,10 +244,18 @@ class SoftCrossEntropyLoss(nn.Module):
     """
 
     def __init__(self, reduction):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
 
     def forward(self, y_pred, y_true):
+        """Args:
+            y_pred (torch.Tensor): logits, shape (N, C)
+            y_true (torch.Tensor): target distributions, shape (N, C)
+
+        Returns:
+            torch.Tensor: loss, reduced as defined by `reduction`
+        """
         # apply log_softmax to pred. before calc. cross entropy
         y_pred_log_softmax = F.log_softmax(y_pred, dim=1)
         loss = -(y_true * y_pred_log_softmax).sum(dim=1)
@@ -265,6 +283,7 @@ class AdjustedKLDivLoss(nn.Module):
     """
 
     def __init__(self, reduction):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
 
@@ -274,6 +293,13 @@ class AdjustedKLDivLoss(nn.Module):
             self.kldiv_loss = nn.KLDivLoss(reduction=self.reduction)
 
     def forward(self, y_pred, y_true):
+        """Args:
+            y_pred (torch.Tensor): logits, shape (N, C)
+            y_true (torch.Tensor): target distributions, shape (N, C)
+
+        Returns:
+            torch.Tensor: loss, reduced as defined by `reduction`
+        """
         # apply log_softmax to predictions before passing to KLDivLoss - required to have probability distribution
         y_pred_log_softmax = F.log_softmax(y_pred, dim=1)
         loss_kl = self.kldiv_loss(y_pred_log_softmax, y_true)
@@ -303,6 +329,7 @@ class KLMSELoss(nn.Module):
     """
 
     def __init__(self, reduction, combi_factor=0.2, scale_factor=1):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
@@ -364,6 +391,7 @@ class CosineLoss(nn.Module):
     """
 
     def __init__(self, reduction, dim=1):
+        """Args: see the class docstring."""
         super().__init__()
         self.cos = nn.CosineSimilarity(dim=dim)
         self.reduction = reduction
@@ -400,6 +428,9 @@ class RootCosineDistance(nn.Module):
     distance loss. Useful when working with skewed distributions.
 
     Args:
+        reduction (str): 'mean', 'sum', or 'none'
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         exponent (float, optional): Power to which predictions and targets are
             raised before comparison. Defaults to 0.5.
 
@@ -408,6 +439,7 @@ class RootCosineDistance(nn.Module):
     """
 
     def __init__(self, reduction, normalization, exponent=0.5, eps=1e-8):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.exponent = exponent
@@ -458,14 +490,13 @@ class KLRootCosineLoss(nn.Module):
     """
 
     def __init__(self, reduction, combi_factor=0.2, exponent=0.5):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
 
         self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
-        self.root_cosine_loss = RootCosineDistance(
-            reduction=self.reduction, normalization="softmax", exponent=exponent
-        )
+        self.root_cosine_loss = RootCosineDistance(reduction=self.reduction, normalization="softmax", exponent=exponent)
 
     def forward(self, y_pred, y_true):
         """
@@ -498,6 +529,8 @@ class WassersteinLoss(nn.Module):
 
     Args:
         reduction (str): 'mean', 'sum', or 'none'
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         eps (float): numerical stability constant
 
     Author:
@@ -505,6 +538,7 @@ class WassersteinLoss(nn.Module):
     """
 
     def __init__(self, reduction, normalization, eps=1e-8):
+        """Args: see the class docstring."""
         super().__init__()
 
         # normalization to have both tensors in probability space
@@ -551,6 +585,8 @@ class JSDivergenceLoss(nn.Module):
 
     Args:
         reduction (str): 'mean', 'sum', or 'none'
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         eps (float): numerical stability constant
 
     Author:
@@ -558,6 +594,7 @@ class JSDivergenceLoss(nn.Module):
     """
 
     def __init__(self, reduction, normalization, eps=1e-8):
+        """Args: see the class docstring."""
         super().__init__()
         assert reduction in ("mean", "sum", "none")
 
@@ -613,6 +650,7 @@ class CRPSLoss(nn.Module):
     """
 
     def __init__(self, reduction, normalization):
+        """Args: see the class docstring."""
         super().__init__()
 
         # normalization to have both tensors in probability space
@@ -657,6 +695,8 @@ class WassersteinRootCosineLoss(nn.Module):
         loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
     Args:
         reduction (str): loss reduction.
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         combi_factor (float, optional): Weight for Wasserstein loss.
             Must be in [0, 1]. Defaults to 0.5.
         exponent (float, optional): Exponent for Root Cosine Distance.
@@ -672,13 +712,12 @@ class WassersteinRootCosineLoss(nn.Module):
         combi_factor=0.5,
         exponent=0.5,
     ):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
 
-        self.wasserstein_loss = WassersteinLoss(
-            reduction=self.reduction, normalization=normalization
-        )
+        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
         self.root_cosine_loss = RootCosineDistance(
             reduction=self.reduction, normalization=normalization, exponent=exponent
         )
@@ -709,6 +748,8 @@ class CRPS_RootCosineLoss(nn.Module):
         loss = combi_factor * CRPS + (1 - combi_factor) * RootCosine
     Args:
         reduction (str): loss reduction.
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         combi_factor (float, optional): Weight for CRPS loss.
             Must be in [0, 1]. Defaults to 0.5.
         exponent (float, optional): Exponent for Root Cosine Distance.
@@ -718,6 +759,7 @@ class CRPS_RootCosineLoss(nn.Module):
     """
 
     def __init__(self, reduction, normalization, combi_factor=0.5, exponent=0.5):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
@@ -753,6 +795,8 @@ class Wasserstein_JSDivergenceLoss(nn.Module):
         loss = combi_factor * Wasserstein + (1 - combi_factor) * JSDivergence
     Args:
         reduction (str): loss reduction.
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
+            None (predictions are already probability vectors), see assign_normalization_fn().
         combi_factor (float, optional): Weight for Wasserstein loss.
             Must be in [0, 1]. Defaults to 0.5.
     Author:
@@ -760,16 +804,13 @@ class Wasserstein_JSDivergenceLoss(nn.Module):
     """
 
     def __init__(self, reduction, normalization, combi_factor=0.5):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.combi_factor = combi_factor
 
-        self.wasserstein_loss = WassersteinLoss(
-            reduction=self.reduction, normalization=normalization
-        )
-        self.js_divergence_loss = JSDivergenceLoss(
-            reduction=self.reduction, normalization=normalization
-        )
+        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
+        self.js_divergence_loss = JSDivergenceLoss(reduction=self.reduction, normalization=normalization)
 
     def forward(self, y_pred, y_true):
         """

@@ -108,7 +108,7 @@ def compute_mean_categorical_embedding(
 
     Author: Ayla Schröder
     """
-    # mean computed w/ torch (not numpy) to keep the exact float32 results of earlier versions
+    # mean computed w/ torch in float32 (not numpy): reproduces the float32 values of the published results
     weights = get_categorical_embedding_weights(model, feature_index)
     if categories is not None:
         return torch.from_numpy(weights[np.asarray(list(categories), dtype=np.int64)]).mean(dim=0).numpy()

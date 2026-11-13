@@ -1,4 +1,4 @@
-"""Utility functions for configuration handling, e.g. loading and parsing yaml config files, saving config files, etc.
+"""Configuration handling: loading & parsing yaml config files & building the model & dataset kwargs from them.
 
 Author: Ayla Schröder
 """

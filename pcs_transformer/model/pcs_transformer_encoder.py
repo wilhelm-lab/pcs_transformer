@@ -36,8 +36,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
     It can handle metadata inputs by integrating them before the Transformer Encoder layers.
     It can be used for different prediction tasks (relative, observed, dominant charge state (distribution)) by changing
     the final activation function.
-    The model can also handle different metadata features by using a list of metadata feature names and their
-    corresponding shapes.
+    Metadata: categorical features (integer categories -> nn.Embedding) & scalar features (-> nn.Linear) are combined
+    into 1 metadata token that is appended to the sequence (pre_transf_concat) or multiplied w/ it (pre_transf_mult).
 
     Author: Ayla Schröder
     """
@@ -75,8 +75,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             transformer_dropout (float): Dropout rate for the Transformer layers. Defaults to 0.1.
             num_transformer_layers (int): Number of Transformer layers. Defaults to 6.
             model_flavour (str, optional): Model flavour for the final activation function. Defaults to "relative".
-            model_features (Iterable, optional): List of metadata feature names. Defaults to None.
-            scalar_meta_features_count (int, optional): number of scalar metadata features. Defaults to None.
+            scalar_meta_features_count (int, optional): number of scalar metadata features. Defaults to 0.
             categorical_meta_feat_nr_cat (Iterable, optional): List of integers, indicating the number of categories
                 for each categorical metadata feature. Defaults to None.
             metadata_embedding_dim (int, optional): Dimension of the metadata embedding. Defaults to 8.
@@ -92,11 +91,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 Only relevant for training, loaded weights replace the initialization. Defaults to None (all N(0, 1)).
 
         Raises:
-            ValueError: If metadata_is_scalar is not provided when model_features is provided.
-            ValueError: If neither scalar_meta_features_count nor categorical_meta_feat_nr_cat is provided when
-                model_features is provided.
             ValueError: If meta_integration_way is not one of the predefined values
                 ('pre_transf_mult', 'pre_transf_concat') in case of presence of metadata.
+            ValueError: If categorical_meta_embedding_init_std doesn't have 1 entry per categorical feature.
+            ValueError: If model_flavour is not one of 'relative', 'observed' or 'dominant'.
 
         Author: Ayla Schröder
         """
@@ -181,8 +179,8 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         # integrate metadata - differentiate scalar metadata features and categorical metadata features.
         # Both are 1D, of shape (batch size).
-        # scalar metadata features are in a range of [0, 1] and and will be passed to a fourier/sinusoidal encoding
-        # categorical metadata features are k-hot encoded and will be passed through an nn.Embedding layer
+        # scalar metadata features (scaled to [0, 1]) are passed through an nn.Linear layer each
+        # categorical metadata features (integer categories) are passed through an nn.Embedding layer each
         # in both cases the output shapes are (batch_size, metadata_embedding_dim)
         # all metadata features are concatenated, passed through a Linear layer, then a relu Activation,
         # another linear layer and are then unsqueezed to shape (batch_size, 1, metadata_embedding_dim) to fit the
@@ -289,6 +287,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 following schema can be provided:
                 {position of this metadata in list_of_categorical_meta_tensors : torch.Tensor with the metadata
                     embeddings of shape (batch_size, meta_embedding_dim)}
+            provided_dense_metadata (torch.Tensor, optional): the fused metadata representation (input of the
+                metadata activation, shape (batch_size, meta_embedding_dim)), bypassing all metadata embeddings.
+                Defaults to None.
 
         Returns:
             torch.Tensor (csd_prediction): charge state distribution prediction vector of

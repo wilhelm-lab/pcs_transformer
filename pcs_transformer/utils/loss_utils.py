@@ -48,14 +48,13 @@ available_losses = {
 }
 
 
-def initialize_loss_criterion(loss_name: str, loss_params: str, model_flavour: str) -> torch.nn.Module:
-    """initialize loss criterion
-
-    currently using pre-defined functions: https://pytorch.org/docs/stable/nn.html#loss-functions
+def initialize_loss_criterion(loss_name: str | None, loss_params: dict, model_flavour: str) -> torch.nn.Module:
+    """Initialize the loss criterion: a torch loss or one of custom_losses (see available_losses).
 
     Args:
-        loss_name (str): name of the loss function to be used
-        loss_params (dict): parameters for the loss function
+        loss_name (str): key of available_losses; None: the default loss of the model flavour (dominant:
+            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: crps_loss w/ entmax normalization)
+        loss_params (dict): parameters for the loss class, e.g. reduction & normalization
         model_flavour (str): flavour of the model (dominant, observed, relative)
 
     Returns:
@@ -63,7 +62,6 @@ def initialize_loss_criterion(loss_name: str, loss_params: str, model_flavour: s
 
     Raises:
         NotImplementedError: if the loss function is not implemented
-        ValueError: if the model flavour is not one of the predefined ones
 
     Author: Ayla Schröder
     """
@@ -95,7 +93,7 @@ def calc_loss(
 ) -> torch.Tensor:
     """
     Calculate loss, returns loss either per sequence or aggregated, as defined via parameter `reduction` during
-    instantiaiton of loss criterion.
+    instantiation of loss criterion.
 
     Args:
         prediction (torch.Tensor): shape (batch_size, nr_of_charge_states)
@@ -104,7 +102,7 @@ def calc_loss(
 
     Returns:
         torch.Tensor:
-            Loss value(s) as defined via parameter `reduction` during instantiaiton of loss criterion.
+            Loss value(s) as defined via parameter `reduction` during instantiation of loss criterion.
 
     Author: Ayla Schröder
     """
@@ -136,7 +134,7 @@ def calc_mean_loss(
         label (torch.Tensor): PMF labels, same shape as prediction
         criterion (torch.nn.Module): loss function
         loss_percentile_excl_from_mean (float, optional): percentile of worst losses to exclude
-        multimodal_weighting (bool): whether to up-weight multimodal samples
+        multimodal_weighting (bool): whether to up-weight multimodal samples (CSD w/ several observed CS)
         max_weight (float): cap for multimodal weights
         return_trimmed (bool): whether to return trimmed samples
         sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length),

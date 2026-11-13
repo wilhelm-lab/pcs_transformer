@@ -70,7 +70,7 @@ def _as_per_seq_column(t: torch.Tensor) -> np.ndarray | list[np.ndarray]:
     """Tensor (n_seq, ...) -> content for one DataFrame column, without .tolist()'s Python float per element.
 
     1D -> the numpy array itself; 2D -> list of 1D row views (pandas doesn't take 2D arrays as a column).
-    float32 is upcast to float64, matching the values & dtype .tolist() used to produce.
+    float32 is upcast to float64 (the values & dtype a .tolist() conversion gives).
 
     Author: Ayla Schröder
     """
@@ -106,6 +106,7 @@ def model_inference(
     meta_feature_names: Iterable,
     dataset_columns_to_keep: Iterable,
     best_dense_meta: torch.Tensor | None = None,
+    meta_embeddings: dict | None = None,
 ) -> dict:
     """Pure model inference/prediction, for application on e.g. test or validation set.
 
@@ -122,6 +123,9 @@ def model_inference(
             instead of embedding the categorical RID (PID).
         best_dense_meta (torch.Tensor, optional): fused metadata representation shared by the whole
             dataset; if given, bypasses the categorical/scalar metadata embedding path.
+        meta_embeddings (dict, optional): {categorical feature name, e.g. "raw_file_int_categ": embedding vector}
+            shared by the whole dataset (e.g. the mean RID embedding), handed over to the model instead of
+            embedding the feature's category; the category column is then only a placeholder. Defaults to None.
 
     Sequences longer than the maximum length of the model are not predicted, they are missing in the
     output & a warning reports how many. Without any predictable sequences, the output columns are empty.
@@ -217,6 +221,16 @@ def model_inference(
                         # also best PID embedding provided, need to access only current batch
                         meta_embeddings_dict[0] = embed_curr_batch(pid_embed_whole)
 
+                if meta_embeddings:
+                    # embeddings shared by the whole dataset
+                    categorical = [f for f in meta_feature_names if f.endswith("_int_categ")]
+                    for feature, embedding in meta_embeddings.items():
+                        meta_embeddings_dict[categorical.index(feature)] = (
+                            torch.as_tensor(np.asarray(embedding), dtype=torch.float32, device=device)
+                            .unsqueeze(0)
+                            .expand(batch_size, -1)
+                        )
+
                 if "mean_PID_embedding" in dataset_columns_to_keep:
                     # mean PID embedding is provided, need to access only current batch
                     meta_embeddings_dict[0] = embed_curr_batch(
@@ -273,6 +287,82 @@ def model_inference(
         )
 
     return joined_predictions_per_seq
+
+
+def load_inference_dataset(
+    config: dict, data_source: str | Path, columns_to_keep: Iterable[str], batch_size: int = 4096
+) -> ChargeStateDataset:
+    """Encode a parquet file (w/ the sequence, label & metadata columns of the config) for inference, e.g. val data.
+
+    Args:
+        config (dict): parsed model config.
+        data_source (str | Path): parquet file.
+        columns_to_keep (Iterable[str]): columns of the file to add to the predictions (see predict_dataset()).
+        batch_size (int, optional): inference batch size. Defaults to 4096.
+
+    Returns:
+        ChargeStateDataset: the encoded data in the test split
+
+    Author: Ayla Schröder
+    """
+    return ChargeStateDataset(
+        test_data_source=str(data_source),
+        dataset_columns_to_keep=list(columns_to_keep),
+        **{**dataset_kwargs_from_config(config), "batch_size": batch_size},
+    )
+
+
+def predict_dataset(
+    model: torch.nn.Module,
+    config: dict,
+    dataset: ChargeStateDataset,
+    columns_to_keep: Iterable[str],
+    meta_embeddings: dict | None = None,
+) -> pd.DataFrame:
+    """Predict all sequences of an encoded dataset (see load_inference_dataset()), e.g. to predict the same data w/
+    several models of the same data setup.
+
+    Args:
+        model (torch.nn.Module): trained model, on the device to use.
+        config (dict): parsed model config.
+        dataset (ChargeStateDataset): encoded data (test split).
+        columns_to_keep (Iterable[str]): columns of the dataset to add to the output (the ones kept in the dataset).
+        meta_embeddings (dict, optional): embeddings shared by all sequences, see model_inference(). Defaults to None.
+
+    Returns:
+        pd.DataFrame: 1 row per predicted sequence, see model_inference()
+
+    Author: Ayla Schröder
+    """
+    dataset_kwargs = dataset_kwargs_from_config(config)
+    return pd.DataFrame(
+        model_inference(
+            model,
+            dataset,
+            next(model.parameters()).device,
+            seq_column=dataset_kwargs["sequence_column"],
+            label_column=dataset_kwargs["label_column"],
+            meta_feature_names=dataset_kwargs["model_features"],
+            dataset_columns_to_keep=list(columns_to_keep),
+            meta_embeddings=meta_embeddings,
+        )
+    )
+
+
+def predict_parquet(
+    model: torch.nn.Module,
+    config: dict,
+    data_source: str | Path,
+    columns_to_keep: Iterable[str],
+    batch_size: int = 4096,
+    meta_embeddings: dict | None = None,
+) -> pd.DataFrame:
+    """Predict all sequences of a parquet file: load_inference_dataset() + predict_dataset().
+
+    Author: Ayla Schröder
+    """
+    dataset = load_inference_dataset(config, data_source, columns_to_keep, batch_size)
+    return predict_dataset(model, config, dataset, columns_to_keep, meta_embeddings)
 
 
 def _infer_group(

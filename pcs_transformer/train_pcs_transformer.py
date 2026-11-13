@@ -41,15 +41,13 @@ from pcs_transformer.utils import (
 
 
 def train_val_pipeline(hyperparameters):
-    """wandb training & validation pipeline
+    """Training & validation of 1 model, tracked w/ wandb (adjusted from https://docs.wandb.ai/tutorials/pytorch).
 
-    taken (& adjusted) from https://docs.wandb.ai/tutorials/pytorch
+    Trains until early stopping or number_of_epochs, saves checkpoints, the best model state & its metrics to the
+    output dir of the config.
 
     Args:
-        hyperparameters (_type_): _description_
-
-    Returns:
-        _type_: _description_
+        hyperparameters (dict): parsed config (see load_n_parse_config()), also logged to wandb
 
     Author:
         Ayla Schröder

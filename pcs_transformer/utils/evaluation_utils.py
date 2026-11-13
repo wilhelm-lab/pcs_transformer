@@ -1,4 +1,5 @@
-"""method to apply Pytorch evaluation metrics & definition of custom metrics (untill they are moved to dlomix)
+"""Evaluation metrics: sequence-wise CSD metrics (mostly the custom losses as metrics), dominant CS classification
+metrics (MCC) & the evaluation of inference results per group
 
 Author: Ayla Schröder
 """
@@ -40,17 +41,20 @@ class EuclideanSimilarity(nn.Module):
     Args:
         reduction (str): reduction method to apply, must be in ['none', 'mean',
             'sum']. 'none' returns per sequence output.
+        normalization (str or None): normalization of the predictions, see EuclideanDistanceLoss.
 
     Author:
         Ayla Schröder
     """
 
     def __init__(self, reduction, normalization):
+        """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
         self.euclid_dist = EuclideanDistanceLoss(reduction=reduction, normalization=normalization)
 
     def forward(self, y_pred, y_true):
+        """1 - euclidean distance / sqrt(2) of predicted & true vectors (probability vectors)"""
         euclid_distance = self.euclid_dist(y_pred, y_true)
         euclid_similarity = 1 - euclid_distance / np.sqrt(2)
         return euclid_similarity
@@ -82,7 +86,7 @@ def pcc_per_sequence(y_true, y_pred, eps=1e-8):
 def spectral_distance(y_true, y_pred, eps=1e-8):
     """Spectral distance metric.
 
-    Function copied from dlomix, but adjusted to work with our CSD vectors
+    Adjusted from dlomix to work w/ CSD vectors.
 
     Calculates the spectral distance between true and predicted intensity vectors.
     The spectral distance is a metric for comparing the similarity between two intensity vectors.
@@ -180,7 +184,7 @@ def apply_eval_metrics_per_seq(
             - not supported."""
         )
 
-    # for now, reusing custom loss functions as evaluation metrics --> will reduce to meaningful set later
+    # the custom loss functions are reused as evaluation metrics
     # TODO clean this up, also via dict - need to handle diff. params required for certain metrics
 
     if "euclid_dist" in eval_metrics_per_seq.keys():
@@ -293,7 +297,7 @@ def global_multiclass_classification_eval_metrices(
     Except for MCC, which returns a single value across the CSs.
 
     Args:
-        outpath (Path): path where to save confusion matrix plot
+        outpath (Path): unused (the confusion matrix is not plotted)
         predicted_label (torch.Tensor): whole dataset of predicted labels, shape: (batchsize, single dom. CS).
         actual_label (torch.Tensor): whole dataset of actual labels, shape: (batchsize, single dom. CS).
         global_eval_metrics (dict): dict where metric values are added to per key.
@@ -339,6 +343,45 @@ def global_multiclass_classification_eval_metrices(
     return global_eval_metrics
 
 
+def dominant_cs_mcc(predicted_cs, dominant_cs, num_charges: int = 6, one_based: bool = True) -> float:
+    """Multiclass MCC of the dominant charge state (see global_multiclass_classification_eval_metrices()).
+
+    Args:
+        predicted_cs: predicted dominant CS (array-like, e.g. np.ndarray or torch.Tensor), 1 value per sequence
+        dominant_cs: true dominant CS (same shape)
+        num_charges (int, optional): number of charge states (classes). Defaults to 6.
+        one_based (bool, optional): CS given as 1, 2, ... (True) or as class indices 0, 1, ... (False).
+            Defaults to True.
+
+    Returns:
+        float: MCC
+
+    Author: Ayla Schröder
+    """
+    offset = 1 if one_based else 0
+    return global_multiclass_classification_eval_metrices(
+        outpath=None,
+        predicted_label=torch.as_tensor(np.asarray(predicted_cs), dtype=torch.long) - offset,
+        actual_label=torch.as_tensor(np.asarray(dominant_cs), dtype=torch.long) - offset,
+        global_eval_metrics={"mcc": 0.0},
+        nr_of_charge_states=num_charges,
+    )["mcc"].item()
+
+
+def dominant_cs_mcc_of(
+    df: pd.DataFrame,
+    predicted_column: str = "predicted_dom_cs",
+    label_column: str = "dominant_cs",
+    num_charges: int = 6,
+) -> float:
+    """dominant_cs_mcc() of a table w/ 1 row per sequence & the 1-based predicted & true dominant CS, e.g. per group:
+    `predictions.groupby("PXD_id").apply(dominant_cs_mcc_of)`
+
+    Author: Ayla Schröder
+    """
+    return dominant_cs_mcc(df[predicted_column].values, df[label_column].values, num_charges)
+
+
 def evaluate_predictions_per_group(
     per_seq_df: pd.DataFrame,
     outdir: Path,
@@ -354,14 +397,15 @@ def evaluate_predictions_per_group(
         per_seq_df (pd.DataFrame): output of run_inference(): one row per sequence across all groups,
             with loss, dominant_cs, predicted_dom_cs, the group columns and, for CSD models,
             csd_vector & csd_prediction (both in probability space).
-        config (dict): parsed model config; used for the number of charge states.
         outdir (Path): directory the two result tables are saved to.
+        num_charges (int): number of charge states (classes), for the MCC.
         group_cols (tuple | list, optional): columns defining one group. Defaults to
             ("PXD_id", "raw_file_int_categ").
         seq_metric_list (list, optional): sequence-wise CSD metrics to compute (keys of
             apply_eval_metrics_per_seq); only used if the table has csd_vector & csd_prediction.
             Defaults to DEFAULT_SEQ_METRICS.
-        chunk_size (int, optional): number of sequences per metric computation batch.
+        chunk_size (int, optional): number of sequences per metric computation batch. Defaults to 100_000.
+        tag (str, optional): suffix of the output file names. Defaults to "".
 
     Returns:
         tuple[pd.DataFrame, pd.DataFrame]: (per_seq_metrics_df, per_group_metrics_df).
@@ -370,7 +414,7 @@ def evaluate_predictions_per_group(
               number_diff_cs plus one column per metric.
             * per_group_metrics_df: 1 row per group: group columns, n, mean/median/std of loss,
               dom_cs_error and each metric, and the MCC of the dominant CS.
-        Saved as eval_metrics_per_sequence.parquet & eval_metrics_per_group.parquet in outdir.
+        Saved as eval_metrics_per_sequence<tag>.parquet & eval_metrics_per_group<tag>.parquet in outdir.
 
     Author: Ayla Schröder
     """
@@ -420,17 +464,7 @@ def evaluate_predictions_per_group(
         per_group = agg.reset_index()
         per_group.insert(len(group_cols), "n", per_seq.groupby(group_cols).size().values)
 
-        mcc_per_group = []
-        for _, sdf in per_seq.groupby(group_cols):
-            mcc_res = global_multiclass_classification_eval_metrices(
-                outpath=None,
-                predicted_label=torch.tensor(sdf["predicted_dom_cs"].values) - 1,
-                actual_label=torch.tensor(sdf["dominant_cs"].values) - 1,
-                global_eval_metrics={"mcc": 0.0},
-                nr_of_charge_states=num_charges,
-            )
-            mcc_per_group.append(mcc_res["mcc"].item())
-        per_group["mcc"] = mcc_per_group
+        per_group["mcc"] = [dominant_cs_mcc_of(sdf, num_charges=num_charges) for _, sdf in per_seq.groupby(group_cols)]
 
         per_group.to_parquet(outdir / f"eval_metrics_per_group{tag}.parquet", index=False)
 

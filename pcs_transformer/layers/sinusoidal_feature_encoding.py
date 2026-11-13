@@ -37,7 +37,7 @@ class SinusoidalFeatureEncoding(nn.Module):
         max_wavelength: float = 10000,
         learnable_wavelengths: bool = False,
     ) -> None:
-        """Initialize the MassEncoder."""
+        """Args: see the class docstring."""
         super().__init__()
 
         # Error checking:
@@ -68,12 +68,12 @@ class SinusoidalFeatureEncoding(nn.Module):
             self.cos_term = torch.nn.Parameter(cos_term)
 
     def forward(self, X: torch.Tensor) -> torch.Tensor:
-        """Encode m/z values.
+        """Encode floating point values.
 
         Parameters
         ----------
         X : torch.Tensor of shape (batch_size, n_float)
-            The masses to embed.
+            The values to embed.
 
         Returns
         -------

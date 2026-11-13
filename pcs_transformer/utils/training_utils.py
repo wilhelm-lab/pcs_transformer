@@ -23,7 +23,7 @@ from torchview import draw_graph
 
 from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
-    global_multiclass_classification_eval_metrices,
+    dominant_cs_mcc,
 )
 from .loss_utils import calc_loss, calc_mean_loss
 
@@ -193,9 +193,8 @@ def metadata_tensor_collector(
         device (torch.device): device to move the metadata vectors to
 
     Returns:
-        Iterable: collected scalar metadata tensors
-        Iterable: collected categorical metadata tensors
-        Iterable: the numbers of categories for each categorical metadata tensor
+        Iterable | None: collected scalar metadata tensors (None w/o scalar features)
+        Iterable | None: collected categorical metadata tensors (None w/o categorical features)
 
     Raises:
         ValueError: if a feature name is not found in the batch
@@ -237,7 +236,7 @@ def metadata_tensor_collector(
 
 
 def model_summary_n_graph(model: torch.nn.Module, tmp_input_data: Union[Iterable, torch.Tensor], OUTDIR: Path):
-    """tabular summary & model architecture graph
+    """Tabular model summary (torchinfo) & model architecture graph (torchview), saved to OUTDIR.
 
     Args:
         model (torch.nn.Module): model to be summarized
@@ -246,7 +245,6 @@ def model_summary_n_graph(model: torch.nn.Module, tmp_input_data: Union[Iterable
                 src: torch.Tensor,
                 list_of_scalar_meta_tensors: Iterable (of tensors) = None,
                 list_of_categorical_meta_tensors: Iterable (of tensors) = None,
-                meta_integration_way: str = "pre_transf_concat"
             ) in the metadata case, or a single tensor (src) if no metadata is used.
         OUTDIR (Path): output directory for the model architecture graph
 
@@ -299,14 +297,15 @@ available_lr_scheduler = {
 
 
 def initialize_lr_scheduler(optimizer, training_kwargs, mode: str = "min"):
-    """Initialize LR scheduler from config.
+    """Initialize the LR scheduler from config (training > lr_scheduler & lf_scheduler_params).
+
     Args:
-        optimizer (_type_): optimizer to be used with the scheduler
-        training_kwargs (_type_): training kwargs from config
+        optimizer (torch.optim.Optimizer): optimizer to be used with the scheduler
+        training_kwargs (dict): training section of the config
         mode (str): only for ReduceLROnPlateau, "min" if lower values of the monitored metric are better (e.g. a
             loss), "max" if higher values are better (e.g. MCC). Overrides a mode in the config.
     Returns:
-        _type_: initialized LR scheduler
+        torch.optim.lr_scheduler.LRScheduler | ReduceLROnPlateau: initialized LR scheduler
 
     Author:
         Ayla Schröder
@@ -346,14 +345,17 @@ class LinearWarmup:
 
     @property
     def active(self) -> bool:
+        """whether the warmup is still running"""
         return self.steps_done < self.warmup_steps
 
     def _set_lr(self):
+        """set the LR of every param group to its warmup fraction of the target LR"""
         factor = self.start_factor + (1 - self.start_factor) * self.steps_done / self.warmup_steps
         for group, target_lr in zip(self.optimizer.param_groups, self.target_lrs):
             group["lr"] = factor * target_lr
 
     def step(self):
+        """after every training batch: increase the LR"""
         self.steps_done += 1
         self._set_lr()
 
@@ -421,6 +423,7 @@ def _load_or_build_dataset(dataset_kwargs: dict, cache_dir: str | None) -> Charg
     }
 
     def _normalized(kwargs: dict) -> str:
+        """the processing settings of dataset kwargs (w/ ChargeStateDataset defaults) as comparable string"""
         label = kwargs.get("label_column")
         kwargs = {**defaults, **kwargs, "label_column": [label] if isinstance(label, str) else label}
         return json.dumps({k: kwargs.get(k) for k in _PROCESSING_KEYS}, sort_keys=True, default=str)
@@ -442,15 +445,14 @@ def _load_or_build_dataset(dataset_kwargs: dict, cache_dir: str | None) -> Charg
 
 
 def get_data(config, device):
-    """Initialize dataset class and create example data for model summary & graph
-
-    data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+    """Initialize the dataset (train, val & optional test dataloaders incl. metadata; reused from the processed
+    dataset cache, if its settings match) & example input data for the model summary & graph.
 
     Args:
-        config (_type_): wandb config
-        device (_type_): device to be used
+        config: wandb config (paths as str, ChargeStateDataset can't handle Paths)
+        device (torch.device): device of the example input data
     Returns:
-        _type_: dataset class instance, example input data for model summary & graph
+        tuple: ChargeStateDataset, example input data (src or [src, scalar metadata, categorical metadata])
 
     Author:
         Ayla Schröder
@@ -534,20 +536,25 @@ def train_one_epoch(
     warmup=None,
 ):
     """Train the model for one epoch
+
     Args:
-        model (_type_): model to be trained
-        train_loader (_type_): training data loader
-        data_column_kwargs (_type_): data column kwargs from config
-        optimizer (_type_): optimizer to be used
-        criterion (_type_): loss criterion to be used
-        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
-        scheduler (_type_): learning rate scheduler
-        training_kwargs (_type_): training kwargs from config
-        device (_type_): device to be used
+        model (torch.nn.Module): model to be trained
+        train_loader: training data loader
+        data_column_kwargs (dict): data column kwargs from config (sequence, label & metadata columns)
+        optimizer (torch.optim.Optimizer): optimizer to be used
+        criterion (torch.nn.Module): loss criterion to be used
+        loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
+            calculation (loss trimming)
+        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        scheduler: learning rate scheduler (stepped per batch, except ReduceLROnPlateau)
+        training_kwargs (dict): training section of the config
+        device (torch.device): device to be used
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
+        return_trimmed (bool, optional): whether to return the trimmed samples. Defaults to False.
         warmup (LinearWarmup, optional): LR warmup, the LR scheduler isn't stepped while it's active. Defaults to None.
     Returns:
-        _type_: sum of training losses for the epoch, updated training step count
+        float: sum of training losses for the epoch
+        int: updated training step count
         trimmed : dict | None
             Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
             prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
@@ -613,19 +620,23 @@ def validate_one_epoch(
     num_charges: int,
     return_trimmed: bool = False,
 ):
-    """Validate the model for one epoch
+    """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
+
     Args:
-        model (_type_): model to be validated
-        val_loader (_type_): validation data loader
-        data_column_kwargs (_type_): data column kwargs from config
-        criterion (_type_): loss criterion to be used
-        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
-        training_kwargs (_type_): training kwargs from config
-        device (_type_): device to be used
+        model (torch.nn.Module): model to be validated
+        val_loader: validation data loader
+        data_column_kwargs (dict): data column kwargs from config
+        criterion (torch.nn.Module): loss criterion to be used
+        loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
+            calculation (loss trimming)
+        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        training_kwargs (dict): training section of the config (metric_list: the evaluation metrics)
+        device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
         return_trimmed (bool): whether to return trimmed samples
     Returns:
-        _type_: sum of validation losses for the epoch, evaluation metrics per batch
+        float: sum of validation losses for the epoch
+        dict: evaluation metrics, summed batch means
         trimmed : dict | None
             Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
             prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
@@ -700,13 +711,7 @@ def validate_one_epoch(
                     device=device,
                 )
 
-    dom_cs_mcc = global_multiclass_classification_eval_metrices(
-        outpath=None,
-        predicted_label=torch.cat(pred_dom_cs),
-        actual_label=torch.cat(label_dom_cs),
-        global_eval_metrics={"mcc": 0.0},
-        nr_of_charge_states=num_charges,
-    )["mcc"].item()
+    dom_cs_mcc = dominant_cs_mcc(torch.cat(pred_dom_cs), torch.cat(label_dom_cs), num_charges, one_based=False)
 
     return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
 
@@ -770,13 +775,7 @@ def validate_one_epoch_dom_cs(
 
     return {
         "val_loss": val_loss,
-        "dom_cs_mcc": global_multiclass_classification_eval_metrices(
-            outpath=None,
-            predicted_label=pred_dom_cs,
-            actual_label=label_dom_cs,
-            global_eval_metrics={"mcc": 0.0},
-            nr_of_charge_states=num_charges,
-        )["mcc"].item(),
+        "dom_cs_mcc": dominant_cs_mcc(pred_dom_cs, label_dom_cs, num_charges, one_based=False),
         "dom_cs_error": dom_cs_error.mean().item(),
         "dom_cs_abs_error": dom_cs_error.abs().mean().item(),
     }
