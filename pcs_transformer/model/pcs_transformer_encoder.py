@@ -12,20 +12,13 @@ import torch.nn as nn
 
 from ..layers.positional_encoding import PositionalEncoding
 
-# from depthcharge.encoders import (
-#     FloatEncoder,  # this is a sinusoidal encoding (also used by Casanovo)
-# )
-
 
 def _encoded_seq_len(max_seq_len: int) -> int:
     """Width of an encoded sequence: max_seq_len residues + the 2 terminus tokens, as defined by dlomix."""
     try:
         from dlomix.data.processing import padded_sequence_length
     except ImportError as err:
-        raise ImportError(
-            "this model needs dlomix >= 0.3 (max_seq_len = residues, excl. terminus tokens). "
-            "Older dlomix versions only work with legacy_architecture=True."
-        ) from err
+        raise ImportError("this model needs dlomix >= 0.3 (max_seq_len = residues, excl. terminus tokens).") from err
     return padded_sequence_length(max_seq_len, with_termini=True)
 
 
@@ -57,7 +50,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         categorical_meta_feat_nr_cat: Iterable = None,
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
-        legacy_architecture: bool = False,
         categorical_meta_embedding_init_std: Iterable | None = None,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
@@ -82,9 +74,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             meta_integration_way (str, optional): way to integrate metadata, either by concatenating it to the end of
                 the sequence along the embedding dimension or by multiplying it. Defaults to "pre_transf_concat".
                 Alternative value is "pre_transf_mult".
-            legacy_architecture (bool, optional): only for loading models trained before the padding mask was
-                introduced, reproduces them exactly: max_seq_len includes the 2 terminus tokens, 1 embedding row too
-                few & padding positions are treated as sequence. Defaults to False.
             categorical_meta_embedding_init_std (Iterable, optional): per categorical metadata feature (same order as
                 categorical_meta_feat_nr_cat) the std of the normal distribution its embedding is initialized with;
                 0 initializes it w/ zeros (= no deviation at the start), None keeps the nn.Embedding default N(0, 1).
@@ -103,12 +92,11 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
 
         self.embedding_output_dim = embedding_output_dim
         self.max_seq_len = max_seq_len
-        self.legacy_architecture = legacy_architecture
-        # tie the count of embeddings to the size of the vocabulary (count of amino acids)
+        # tie the count of embeddings to the size of the vocabulary
         # token IDs aren't continuous (--> not len(alphabet)); ID 0 is the padding token,
         # unless the alphabet defines "-"
-        self.embeddings_count = len(alphabet) if legacy_architecture else max(alphabet.values()) + 1
-        self.padding_token = None if legacy_architecture else alphabet.get("-", 0)
+        self.embeddings_count = max(alphabet.values()) + 1
+        self.padding_token = alphabet.get("-", 0)
         self.num_heads = num_heads
         self.ff_dim = ff_dim
         self.transformer_dropout = transformer_dropout
@@ -154,7 +142,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         )
         self.positional_encoding = PositionalEncoding(
             d_model=self.embedding_output_dim,
-            max_seq_length=self.max_seq_len if legacy_architecture else _encoded_seq_len(self.max_seq_len),
+            max_seq_length=_encoded_seq_len(self.max_seq_len),
         )
 
         # instantiate a list of TransformerEncoder layers
@@ -210,16 +198,10 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                             nn.init.normal_(layer.weight, mean=0.0, std=std)
 
             if self.scalar_meta_features_count <= 0:
-                self.metadata_scalar_sinusoidal_encoding_layers = None
+                self.metadata_scalar_encoding_layers = None
             else:
-                self.metadata_scalar_sinusoidal_encoding_layers = nn.ModuleList(
+                self.metadata_scalar_encoding_layers = nn.ModuleList(
                     [
-                        # FloatEncoder(
-                        #     d_model=self.metadata_embedding_dim,
-                        #     # min_wavelength=,  # TODO find proper values
-                        #     # max_wavelength=,
-                        #     learnable_wavelengths=False,  # this is the default
-                        # )
                         nn.Linear(
                             in_features=1,  # scalar metadata features are 1D tensors
                             out_features=self.metadata_embedding_dim,
@@ -237,9 +219,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 in_features=self.metadata_embedding_dim,
                 out_features=self.embedding_output_dim,
             )
-            # TODO check if dropout helps here, Victor did it, Daniel not
 
-        # Joels & Victors ideas & tests - without the optional part:
         # dense layer to bring the dimensions down to # of charge states, but still as a matrix of sequence length
         self.final_dense = nn.Linear(in_features=self.embedding_output_dim, out_features=self.num_charges)
 
@@ -247,18 +227,13 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         if self.model_flavour == "relative":
             # regression problem
             self.final_activation = (
-                nn.Identity()  # equivalent to tf "linear" == no activation
+                nn.Identity()  # == no activation
             )
         elif self.model_flavour == "observed":
             # multi-label classification problem
             self.final_activation = nn.Sigmoid()  # focuses on on 0s & 1s
         elif self.model_flavour == "dominant":
             # multi-class classification problem
-            # input shape: (batch_size, seq_length, nr_of_charge_states) metadata_encoding
-            # dim: A dimension along which Softmax will be computed (so every slice along dim will sum to 1).
-            # --> dim=2 == charge dimension
-            # self.final_activation = nn.Softmax(dim=2)   # resembles a probability distribution (sums to 1)
-
             # the torch loss function CrossEntropyLoss already contains LogSoftmax internally & expects raw logits
             # --> don't apply Softmax here!
             self.final_activation = nn.Identity()  # == no activation
@@ -300,7 +275,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         # k-hot encoded sequence vectors, output shape: (batch_size, seq_length, embedding_output_dim)
         x = self.positional_encoding(self.encoder_embedding(src))
         # True at padding positions: ignored by the attention & the final mean
-        padding_mask = None if self.padding_token is None else src == self.padding_token
+        padding_mask = src == self.padding_token
 
         # "early" metadata integration before transformer encoder
         if provided_dense_metadata is not None:
@@ -312,8 +287,6 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
             # results are in any case 2D: (batch_size, embedding_output_dim)
             if self.categorical_meta_feat_nr_cat is not None:
                 # since every categorical feature has a specific number of categories, the ORDER MATTERS
-                # TODO later: change this to a save way, e.g. by using a dict with feature names as keys and number
-                # of categories as values
                 categorical_meta_embeddings = []
                 for idx, (meta_layer, metadata_vect) in enumerate(
                     zip(
@@ -333,7 +306,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 scalar_meta_embeddings = [
                     meta_layer(metadata_vect.unsqueeze(1))  # needs a tensor of shape (batch_size, n_float)
                     for meta_layer, metadata_vect in zip(
-                        self.metadata_scalar_sinusoidal_encoding_layers,
+                        self.metadata_scalar_encoding_layers,
                         list_of_scalar_meta_tensors,
                     )
                 ]

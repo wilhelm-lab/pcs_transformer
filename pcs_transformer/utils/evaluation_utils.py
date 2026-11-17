@@ -197,14 +197,14 @@ def apply_eval_metrics_per_seq(
         mse = AdjustedMSELoss(reduction="none", normalization=None).to(device)
         eval_metrics_per_seq["mse"].append(mse(predicted_label, actual_label))
     if "masked_mse" in eval_metrics_per_seq.keys():
-        # masked MSE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        # masked MSE - leaving out charge states where both vectors are 0
         mmse = AdjustedMSELoss(reduction="none", normalization=None, masking=True).to(device)
         eval_metrics_per_seq["masked_mse"].append(mmse(predicted_label, actual_label))
     if "mae" in eval_metrics_per_seq.keys():
         mae = AdjustedMAELoss(reduction="none", normalization=None).to(device)
         eval_metrics_per_seq["mae"].append(mae(predicted_label, actual_label))
     if "masked_mae" in eval_metrics_per_seq.keys():
-        # masked MAE - leaving out charge states where both vectors are 0 - based on discussion w/ MW, OS, WG
+        # masked MAE - leaving out charge states where both vectors are 0
         mmae = AdjustedMAELoss(reduction="none", normalization=None, masking=True).to(device)
         eval_metrics_per_seq["masked_mae"].append(mmae(predicted_label, actual_label))
     if "cosine_dist" in eval_metrics_per_seq.keys():
@@ -285,7 +285,6 @@ def apply_eval_metrics_mean_across_seq(
 
 
 def global_multiclass_classification_eval_metrices(
-    outpath: Path,
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
     global_eval_metrics: dict,
@@ -297,7 +296,6 @@ def global_multiclass_classification_eval_metrices(
     Except for MCC, which returns a single value across the CSs.
 
     Args:
-        outpath (Path): unused (the confusion matrix is not plotted)
         predicted_label (torch.Tensor): whole dataset of predicted labels, shape: (batchsize, single dom. CS).
         actual_label (torch.Tensor): whole dataset of actual labels, shape: (batchsize, single dom. CS).
         global_eval_metrics (dict): dict where metric values are added to per key.
@@ -312,9 +310,6 @@ def global_multiclass_classification_eval_metrices(
     if "confusion_matrix" in global_eval_metrics.keys():
         confusion_matrix = MulticlassConfusionMatrix(num_classes=nr_of_charge_states)
         global_eval_metrics["confusion_matrix"] = confusion_matrix(predicted_label, actual_label)
-        # confusion_matrix.plot()
-        # save_fig(outpath)
-        # plt.close()
 
     if "accuracy" in global_eval_metrics.keys():
         accuracy = MulticlassAccuracy(num_classes=nr_of_charge_states)
@@ -360,7 +355,6 @@ def dominant_cs_mcc(predicted_cs, dominant_cs, num_charges: int = 6, one_based: 
     """
     offset = 1 if one_based else 0
     return global_multiclass_classification_eval_metrices(
-        outpath=None,
         predicted_label=torch.as_tensor(np.asarray(predicted_cs), dtype=torch.long) - offset,
         actual_label=torch.as_tensor(np.asarray(dominant_cs), dtype=torch.long) - offset,
         global_eval_metrics={"mcc": 0.0},

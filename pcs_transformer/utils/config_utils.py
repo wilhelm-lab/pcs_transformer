@@ -3,7 +3,6 @@
 Author: Ayla Schröder
 """
 
-import importlib.util
 from pathlib import Path
 
 import yaml
@@ -14,9 +13,6 @@ from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 # PyYAML's !!python/... tags, which yaml.safe_load() refuses to construct by default. Rather than
 # switching to the unsafe/full loader (arbitrary object construction), register constructors for
 # just these two known, harmless tags so yaml.safe_load() can keep being used everywhere else.
-# dlomix >= 0.3 pads to max_seq_len + 2 (terminus tokens), older versions to max_seq_len
-_DLOMIX_MAX_SEQ_LEN_EXCL_TERMINI = importlib.util.find_spec("dlomix.data.processing.chain") is not None
-
 yaml.SafeLoader.add_constructor(
     "tag:yaml.org,2002:python/tuple",
     lambda loader, node: tuple(loader.construct_sequence(node)),
@@ -37,8 +33,7 @@ def max_residues_from_config(config: dict) -> int:
 
     Author: Ayla Schröder
     """
-    max_seq_len = config["shared_of_data_n_model"]["max_seq_len"]
-    return max_seq_len - 2 if config["model"].get("legacy_architecture", True) else max_seq_len
+    return config["shared_of_data_n_model"]["max_seq_len"]
 
 
 def load_n_parse_config(config_path: str) -> dict:
@@ -69,17 +64,10 @@ def load_n_parse_config(config_path: str) -> dict:
             "PID calibration and inference are not) - not usable yet."
         )
 
-    # backwards compatibility: configs from before the shared_of_data_n_training split
-    # kept sequence_column / label_column / model_features directly under "data" instead.
-    # .pop() (not copy) so "data" and "shared_of_data_n_training" never both define the same
-    # key - get_data() unpacks both of them into ChargeStateDataset(**config.data,
-    # **config.shared_of_data_n_training, ...), which would TypeError on a duplicate key.
-    if "shared_of_data_n_training" not in config:
-        config["shared_of_data_n_training"] = {
-            "sequence_column": config["data"].pop("sequence_column", None),
-            "label_column": config["data"].pop("label_column", None),
-            "model_features": config["data"].pop("model_features", None),
-        }
+    # trained configs (config_updated.yaml) may still log legacy_architecture: false; models trained w/ the legacy
+    # architecture (before the padding mask was introduced) are no longer supported
+    if config["model"].pop("legacy_architecture", False):
+        raise ValueError(f"{config_path}: models w/ legacy_architecture are no longer supported, retrain the model")
 
     # adjust & update / typecast config parameters
     if config["shared_of_data_n_training"]["model_features"] == "None":
@@ -142,8 +130,6 @@ def model_kwargs_from_config(config: dict) -> dict:
     Author: Ayla Schröder
     """
     return {
-        # models trained before this key existed need the architecture they were trained with
-        "legacy_architecture": True,
         **config["model"],
         "max_seq_len": config["shared_of_data_n_model"]["max_seq_len"],
         "alphabet": config["shared_of_data_n_model"]["alphabet"],
@@ -164,16 +150,11 @@ def dataset_kwargs_from_config(config: dict) -> dict:
 
     Author: Ayla Schröder
     """
-    max_seq_len = config["shared_of_data_n_model"]["max_seq_len"]
-    # legacy models: max_seq_len incl. the 2 terminus tokens, in dlomix >= 0.3 it's excl. them
-    if config["model"].get("legacy_architecture", True) and _DLOMIX_MAX_SEQ_LEN_EXCL_TERMINI:
-        max_seq_len -= 2
-
     return {
         "sequence_column": config["shared_of_data_n_training"]["sequence_column"],
         "label_column": config["shared_of_data_n_training"]["label_column"],
         "model_features": config["shared_of_data_n_training"]["model_features"],
-        "max_seq_len": max_seq_len,
+        "max_seq_len": config["shared_of_data_n_model"]["max_seq_len"],
         "alphabet": config["shared_of_data_n_model"]["alphabet"],
         "encoding_scheme": config["data"]["encoding_scheme"],
         "dataset_type": config["data"]["dataset_type"],

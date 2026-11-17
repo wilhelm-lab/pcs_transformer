@@ -118,9 +118,6 @@ def model_inference(
         label_column (str): column name for the label information.
         meta_feature_names (Iterable): list of metadata feature names.
         dataset_columns_to_keep (Iterable): columns of the dataset that are added to the output.
-            If it contains "mean_RID_embedding" / "best_RID_embedding" (and "mean_PID_embedding" /
-            "best_PID_embedding"), these per-sequence embeddings are handed over to the model
-            instead of embedding the categorical RID (PID).
         best_dense_meta (torch.Tensor, optional): fused metadata representation shared by the whole
             dataset; if given, bypasses the categorical/scalar metadata embedding path.
         meta_embeddings (dict, optional): {categorical feature name, e.g. "raw_file_int_categ": embedding vector}
@@ -145,16 +142,6 @@ def model_inference(
     entmax_predictions_vector = []
     label_vectors = []
 
-    if "mean_RID_embedding" in dataset_columns_to_keep:
-        rid_embed_whole = hugg_dataset["test"]["mean_RID_embedding"]
-    elif "best_RID_embedding" in dataset_columns_to_keep:
-        rid_embed_whole = hugg_dataset["test"]["best_RID_embedding"]
-
-    if "mean_PID_embedding" in dataset_columns_to_keep:
-        pid_embed_whole = hugg_dataset["test"]["mean_PID_embedding"]
-    elif "best_PID_embedding" in dataset_columns_to_keep:
-        pid_embed_whole = hugg_dataset["test"]["best_PID_embedding"]
-
     not_truncated = _not_truncated_mask(hugg_dataset, seq_column)
     if not not_truncated.all():
         warnings.warn(
@@ -173,12 +160,6 @@ def model_inference(
             keep = torch.from_numpy(not_truncated[batch_slice])
             if not keep.any():
                 continue
-
-            def embed_curr_batch(embed_whole) -> torch.Tensor:
-                """only the current batch of a whole dataset's provided embeddings"""
-                return torch.tensor(np.asarray(list(embed_whole[batch_slice]))[keep.numpy()]).to(
-                    device, dtype=torch.float32
-                )
 
             seq = batch[seq_column][keep]
             label = batch[label_column][keep]
@@ -201,26 +182,6 @@ def model_inference(
                 if categorical_metadata_tensors is not None:
                     categorical_metadata_tensors = [t[keep.to(device)] for t in categorical_metadata_tensors]
 
-                if "mean_RID_embedding" in dataset_columns_to_keep:
-                    # mean RID embedding is provided, need to access only current batch
-                    meta_embeddings_dict[1] = embed_curr_batch(
-                        rid_embed_whole
-                    )  # the index of 1 assumes RID is used in combi with & after PID
-                elif "best_RID_embedding" in dataset_columns_to_keep:
-                    if "best_PID_embedding" not in dataset_columns_to_keep:
-                        # best RID embedding is provided ALONE, need to access only current batch
-                        meta_embeddings_dict[0] = embed_curr_batch(
-                            rid_embed_whole
-                        )  # the index of 0 assumes RID is used alone
-                    else:
-                        # also best PID embedding provided
-                        # best RID embedding is provided, need to access only current batch
-                        meta_embeddings_dict[1] = embed_curr_batch(
-                            rid_embed_whole
-                        )  # the index of 1 assumes RID is used in combi with & after PID
-                        # also best PID embedding provided, need to access only current batch
-                        meta_embeddings_dict[0] = embed_curr_batch(pid_embed_whole)
-
                 if meta_embeddings:
                     # embeddings shared by the whole dataset
                     categorical = [f for f in meta_feature_names if f.endswith("_int_categ")]
@@ -230,20 +191,6 @@ def model_inference(
                             .unsqueeze(0)
                             .expand(batch_size, -1)
                         )
-
-                if "mean_PID_embedding" in dataset_columns_to_keep:
-                    # mean PID embedding is provided, need to access only current batch
-                    meta_embeddings_dict[0] = embed_curr_batch(
-                        pid_embed_whole
-                    )  # the index of 0 assumes PID is used alone or in combi with & before RID
-                elif (
-                    "best_PID_embedding" in dataset_columns_to_keep
-                    and "best_RID_embedding" not in dataset_columns_to_keep
-                ):
-                    # best PID embedding is provided ALONE, need to access only current batch
-                    meta_embeddings_dict[0] = embed_curr_batch(
-                        pid_embed_whole
-                    )  # the index of 0 assumes PID is used alone
 
                 charge_prediction = pcs_transformer_encoder(
                     src=seq,
@@ -399,7 +346,6 @@ def _infer_group(
     """
     dataset_kwargs = dataset_kwargs_from_config(config)
     label_column = dataset_kwargs["label_column"]
-    has_pid = "PXD_id_int_categ" in (dataset_kwargs["model_features"] or [])
 
     # the original identifiers of the group, the inference table below carries placeholders instead
     orig_pxd_id = group_df["PXD_id"].iloc[0]
@@ -409,14 +355,12 @@ def _infer_group(
 
     df = group_df.copy()
     df["PXD_id_int_categ"] = best_pid
+    meta_embeddings = None
     if best_rid is not None:
         df["raw_file_int_categ"] = best_rid
     elif mean_rid_embedding is not None:
-        # model_inference() convention: "mean_RID_embedding" = RID after PID, "best_RID_embedding" alone = RID only
-        embedding_column = "mean_RID_embedding" if has_pid else "best_RID_embedding"
-        dataset_columns_to_keep.append(embedding_column)
-        df["raw_file_int_categ"] = 0  # placeholder, RID embedding is handed over via the embedding column
-        df[embedding_column] = [mean_rid_embedding.copy() for _ in range(len(df))]
+        df["raw_file_int_categ"] = 0  # placeholder, the RID embedding is handed over via meta_embeddings
+        meta_embeddings = {"raw_file_int_categ": mean_rid_embedding}
     if calibration_index is not None:
         df["calibration_peptide"] = df.index.isin(calibration_index)
         dataset_columns_to_keep.append("calibration_peptide")
@@ -448,6 +392,7 @@ def _infer_group(
             label_column=label_column,
             meta_feature_names=dataset_kwargs["model_features"],
             dataset_columns_to_keep=dataset_columns_to_keep,
+            meta_embeddings=meta_embeddings,
         )
     )
     predictions["PXD_id"] = orig_pxd_id
@@ -456,7 +401,6 @@ def _infer_group(
     if best_rid is not None:
         predictions["inference_rid"] = int(best_rid)
 
-    unneeded_embeddings = ["mean_RID_embedding", "best_RID_embedding"]
     if config["model"]["model_flavour"] == "relative":
         # CSD case: label & prediction as vectors in probability space
         predictions = predictions.rename(
@@ -465,18 +409,11 @@ def _infer_group(
                 "predicted_vector_entmax15": "csd_prediction",
             }
         )
-        # drop the unneeded columns (the RID embeddings only exist for a model w/ RID)
-        predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", *unneeded_embeddings],
-            axis=1,
-            errors="ignore",
-        )
+        predictions = predictions.drop(["predicted_vector_logits", "predicted_vector_softmax"], axis=1)
     elif config["model"]["model_flavour"] == "dominant":
         # dominant CS case: drop the unneeded columns
         predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15", *unneeded_embeddings],
-            axis=1,
-            errors="ignore",
+            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"], axis=1
         )
     else:
         raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")

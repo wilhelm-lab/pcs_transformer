@@ -68,26 +68,6 @@ def split_off_too_long_peptides(orig_df: pd.DataFrame, config: dict) -> tuple[pd
     return orig_df[~too_long], orig_df[too_long]
 
 
-def build_known_pid_map(proj_w_size_n_order: pd.DataFrame, n_known: int = 40) -> dict:
-    """Build the {PXD_id: PXD_id_int_categ} mapping for the projects known to the model.
-
-    Args:
-        proj_w_size_n_order (pd.DataFrame): table with one row per project, containing at least
-            "PXD_id" and "PXD_id_int_categ" columns, pre-ordered (e.g. by dataset size) so that the
-            first n_known rows are the ones the model was actually trained on.
-        n_known (int, optional): number of projects (from the top of proj_w_size_n_order) known to
-            the model. Reflects which projects were in the training split, not a model architecture
-            parameter, so it can't be derived from the model config. Defaults to 40.
-
-    Returns:
-        dict: {PXD_id: PXD_id_int_categ} for the first n_known rows.
-
-    Author: Ayla Schröder
-    """
-    known_projects = proj_w_size_n_order.head(n_known)
-    return pd.Series(known_projects.PXD_id_int_categ.values, index=known_projects.PXD_id).to_dict()
-
-
 def select_calibration_peptides(
     orig_df: pd.DataFrame,
     n_calibration_peptides: int = 1000,
@@ -570,7 +550,7 @@ def pid_calibration(
         orig_df (pd.DataFrame): peptide sequences & labels for a single (PXD_id, raw_file_int_categ) holdout group;
             must contain PXD_id, PXD_id_int_categ, raw_file_int_categ, modified_sequence, dominant_cs.
         pids_known_to_model_map (dict): {PXD_id: PXD_id_int_categ} of PIDs known to the model, e.g.
-            from build_known_pid_map(). One candidate is scored per entry.
+            from load_known_pid_map(). One candidate is scored per entry.
         mean_rid_embedding (np.ndarray | dict | None): RID embedding as stand-in for the unknown raw file: 1
             embedding for all candidates, e.g. the mean of all learned RID embeddings from
             compute_mean_categorical_embedding(), or {PXD_id_int_categ: embedding} w/ 1 embedding per candidate
@@ -586,7 +566,7 @@ def pid_calibration(
             exactly calibration_batch_size. Defaults to 8192 (forward-only, so well above the
             training batch size; back off on OOM).
         save_intermediates (bool, optional): whether to write the per-sequence
-            (all_top1k_pept_preds.parquet) and per-candidate-PID (all_top1k_preds_avg.parquet)
+            (pid_calibr_pept_preds.parquet) and per-candidate-PID (pid_calibr_preds_avg.parquet)
             debug tables to outdir / "calibration_data". Neither is needed to compute the returned best PID -
             only enable this for debugging/inspecting individual candidates. Defaults to False.
         criterion (torch.nn.Module, optional): loss with reduction="none", for the per-candidate loss (used for
@@ -634,7 +614,7 @@ def pid_calibration(
         orig_df,
         candidates,
         candidate_table,
-        ("all_top1k_pept_preds", "all_top1k_preds_avg"),
+        ("pid_calibr_pept_preds", "pid_calibr_preds_avg"),
         n_calibration_peptides,
         calibration_peptide_selection,
         random_state,
@@ -824,12 +804,3 @@ def project_mean_rid_embeddings(model: torch.nn.Module, config: dict, known_rid_
         int(pid): compute_mean_categorical_embedding(model, rid_index, categories=rids[RID_FEATURE].values)
         for pid, rids in known_rid_map.groupby(PID_FEATURE)
     }
-
-
-def embedding_of_category(model: torch.nn.Module, config: dict, feature: str, category: int) -> np.ndarray:
-    """learned embedding of 1 category of a categorical metadata feature (e.g. 1 RID)
-
-    Author: Ayla Schröder
-    """
-    weights = get_categorical_embedding_weights(model, _categorical_features(config).index(feature))
-    return weights[int(category)]

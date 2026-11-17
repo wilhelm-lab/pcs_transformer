@@ -89,16 +89,20 @@ def train_val_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        if config.loss["loss_percentile_excl_from_mean"] is not None:
+        # loss trimming & multimodal weighting need the per-sample losses (reduction="none")
+        loss_params = dict(config.loss["loss_params"])
+        if config.loss["loss_percentile_excl_from_mean"] is not None or config.loss.get("multimodal_weighting", False):
+            if loss_params.get("reduction", "none") != "none":
+                print(f"loss_params: reduction={loss_params['reduction']!r} replaced by 'none' (trimming / weighting)")
+            loss_params["reduction"] = "none"
             print(
-                f"""Loss criterion for training & validation will be initialized with reduction='none' to ignore the
-                {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions in the
-                mean loss calculation per batch."""
+                f"""Loss criterion for training & validation is initialized with reduction='none' (loss trimming:
+                {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions excluded from the mean,
+                multimodal weighting: {config.loss.get("multimodal_weighting", False)})."""
             )
-        # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
             loss_name=config.loss["loss_method"] if "loss_method" in config.loss else None,
-            loss_params=config.loss["loss_params"],
+            loss_params=loss_params,
             model_flavour=config.model["model_flavour"],
         )
 
@@ -287,9 +291,6 @@ if __name__ == "__main__":
 
     # same seed for every run, unless set in the config; written to config_updated.yaml
     set_seed(config["training"].setdefault("seed", DEFAULT_SEED))
-
-    # logged, cause config_utils.model_kwargs_from_config() treats models w/o this key as legacy models
-    config["model"].setdefault("legacy_architecture", False)
 
     # save updated version of config as a copy
     file = open(Path(config["general"]["output_dir"]) / "config_updated.yaml", "w")

@@ -1,6 +1,5 @@
-"""Custom torch layers of the model: positional encoding & sinusoidal encoding of scalar features."""
+"""Custom torch layers of the model: positional encoding."""
 
 from .positional_encoding import PositionalEncoding
-from .sinusoidal_feature_encoding import SinusoidalFeatureEncoding
 
-__all__ = ["PositionalEncoding", "SinusoidalFeatureEncoding"]
+__all__ = ["PositionalEncoding"]

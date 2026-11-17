@@ -1,16 +1,17 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-Went15CRPS    # 40 combined datasets + PID meta data
+#SBATCH --job-name=cm-Went15CRPS
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
 #SBATCH --mail-type=ALL
 
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=2     # is enough for the non-GPU things
-#SBATCH --mem=30GB              # job using combi of 47 datasets with CSDs agg. on proj. level has Maximum resident set size (kbytes): 4182328 = 4 GB
-#SBATCH --partition=shared-gpu   # shared-cpu   # the CPU queue  # shared-gpu
-#SBATCH --gpus=1
+#SBATCH --cpus-per-task=2
+#SBATCH --mem=30GB
+#SBATCH --partition=shared-gpu
+#SBATCH --gres=gpu:1
+#SBATCH --qos=limitgpus
 
 
 # ================ SETUP ================ #
@@ -25,8 +26,8 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-Went15CRPS"     # TODO change this if needed!
-PROJECTNAME="start_CSD"   # "test_project2"   # TODO change this if needed
+MODELNAME="cm-Went15CRPS"
+PROJECTNAME="rerun_models_for_publ"
 
 # create specific identifier for this run
 if [ -z "$SLURM_JOB_ID" ]; then
@@ -52,47 +53,44 @@ general:
     output_dir: $OUTPUT_DIR
     config_path: $CONFIG_PATH
     model_name: $MODELNAME
+    # optional: processed (encoded) dataset is saved here & reused by later runs with identical data settings
+    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/CSD_combi40_PIDRID_len40
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
     notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Try out different loss functions."
-    entity: "csd_pred"   # "evaaylaschroeder"
+    entity: "csd_pred"
     name: $SPEC_ID
 data:
-    # these variables are used to feed in separate datasets for train & val & test
     data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_train.parquet"
     val_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_val.parquet"
     test_data_source: "/cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/repo_csd_combi40_test.parquet"
-    shuffle: True       # new param, before was False (still the default value)
+    shuffle: True       # dlomix only shuffles the training data (new order every epoch), never the validation data
     data_format: "parquet"
-    batch_size: 2048      # to be divisible with att. head number  <- there is an interplay between batch size & learning rate, bigger batches require larger learning rates
+    batch_size: 2048
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
     dataset_type: "pt"
     dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence', 'dominant_cs']  # to be able to map tables back to each other
 model:
     embedding_output_dim: 64
-    num_heads: 16                   # each attention head tends to a diff. part of the input (thus embedding dimensions & batch size must be divisible by num_heads)
-    ff_dim: 32
+    num_heads: 4
+    ff_dim: 256
     transformer_dropout: 0.1
     num_transformer_layers: 6
     num_charges: 6
     model_flavour: "relative"       # "relative", "dominant", "observed"
-    scalar_meta_features_count: 0    # 0 or 4
-    # TODO how can we make sure the order fits?
-    categorical_meta_feat_nr_cat: [41, 1309]    # [8, 8, 12], [48] or None; the number of entries in the list must fit the number of categorical metadata features (ending w/ "_int_categ") in model_features; per feature, it's number of "real" (the non-absent) categories + 1 is listed, cause nn.Embedding expects values to start from 0 (cause it's an index). For some features the +1 is actually used by the absent token (0), for PID it is unused.
-                                                # metadata_features: ["experiment_type_int_categ", "instrument_int_categ", "MQ_version_int_categ"]  # these are the metadata features that are used in the model, they must be contained in model_feature
+    scalar_meta_features_count: 0    # 0 or 4; if not 0, their names (containing "_scaled") must be in model_feature
+    categorical_meta_feat_nr_cat: [41, 1309]    # [41], [1309], [8, 8, 12] or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
     metadata_embedding_dim: 6
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
-shared_of_data_n_model:   # this is passed to methods as is - don't change keys
+shared_of_data_n_model:
     max_seq_len: 40     # max. peptide length in residues; dlomix adds the 2 terminus tokens on top (encoded width: 42). Longer peptides are dropped from train & val.
-    alphabet: PTMS_ALPHABET
+    alphabet: null      # learned by dlomix from train & val; the learned one is written to config_updated.yaml
 shared_of_data_n_training:
     sequence_column: "proforma"
     label_column: "csd_vector"
     model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
         #"flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
-        ##'experiment_type_vector', 'instrument_vector', 'MQ_version_vector',
         #'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
-        ##"PXD_id_vector",
         "PXD_id_int_categ", "raw_file_int_categ",
     ]
 optimizer:
@@ -103,32 +101,31 @@ loss:
     loss_method: "crps_loss"  # this is optional, the 3 model flavours have pre-defined losses
     loss_params:
         reduction: "none"
-        # TODO: choose which loss needs which params!
+        # the following params are only relevant for some tested losses
         normalization: "entmax"   #"softmax", "entmax", None
         #scale_factor: 100
         #masking: False
         #combi_factor: 0.5
-    loss_percentile_excl_from_mean: 0.075   # default is None; drop x % of the worst predictions before mean loss calc. per batch during train & val (not test!), to avoid outliers having too much influence on the learning of the model
-    return_trimmed: True
+    loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
+    return_trimmed: True   # saves the trimmed training samples per epoch
     multimodal_weighting: True   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
-    number_of_epochs: 100          # usually ~ 100, at least 20 for PCS
+    number_of_epochs: 100
     metric_list: None  #[
         #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
         #"pcc",
         #]   # or None
     # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
     early_stopper:
-        patience: 20
-        min_delta: 0.01   # relative: the untrimmed validation loss must drop by >= 1 % to reset the patience; the best model state is kept regardless
+        patience: 12   #(2 × (scheduler patience + 1))
+        min_delta: 0.001   # relative: the validation MCC must rise by >= 0.1 % (~0.0009 at MCC 0.89) to reset the patience; the best model state is kept regardless
     warmup:   # linear LR increase per batch before the lr_scheduler takes over; remove to disable
         epochs: 3
         start_factor: 0.01
     lr_scheduler: "ReduceLROnPlateau"   # options: "ReduceLROnPlateau", "CyclicLR"
     lf_scheduler_params:
-        # TODO: choose which scheduler needs which params!
-        # ReduceLROnPlateau
+        # ReduceLROnPlateau (mode is set by the training script: "max" for the MCC of the dominant CS) params:
         factor: 0.1
         patience: 5
         min_lr: 1.0e-05

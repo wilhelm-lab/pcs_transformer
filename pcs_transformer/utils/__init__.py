@@ -1,7 +1,6 @@
 """Config handling, training, loss & evaluation, model loading, PID/RID calibration & inference utilities."""
 
 from .calibration_utils import (
-    build_known_pid_map,
     default_criterion,
     load_known_pid_map,
     load_known_rid_map,
@@ -66,7 +65,6 @@ __all__ = [
     "load_model",
     "compute_mean_categorical_embedding",
     "get_categorical_embedding_weights",
-    "build_known_pid_map",
     "pid_calibration",
     "rid_calibration",
     "predict_metadata_candidates",

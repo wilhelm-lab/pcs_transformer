@@ -89,16 +89,12 @@ def compute_mean_categorical_embedding(
     Row 0 is left out of the mean: category 0 is reserved as the unknown token, it doesn't occur in the
     training data, so its weights are just the untrained random initialization. All other rows are
     expected to be trained, i.e. the category IDs of the training data must be continuous from 1 on.
-    Exception: models with legacy_architecture=True average over all rows incl. row 0 (and any other
-    untrained rows), so their published results stay reproducible.
 
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder.
         feature_index (int): position of the metadata feature inside the model_features list used
-            during training (e.g. `dataset_kwargs["model_features"].index("raw_file_int_categ")`).
-            This must match the index convention used by
-            pcs_transformer.utils.inference_utils.model_inference (index 0 = PID-alone or
-            PID-then-RID, index 1 = RID-after-PID).
+            during training (e.g. `dataset_kwargs["model_features"].index("raw_file_int_categ")`), i.e. the index
+            of its embedding layer.
         categories (Iterable[int], optional): only the mean of these categories (rows), e.g. the RIDs of 1
             project for a project-specific mean RID embedding. Defaults to None: all learned categories (see
             above).
@@ -112,6 +108,4 @@ def compute_mean_categorical_embedding(
     weights = get_categorical_embedding_weights(model, feature_index)
     if categories is not None:
         return torch.from_numpy(weights[np.asarray(list(categories), dtype=np.int64)]).mean(dim=0).numpy()
-    if not model.legacy_architecture:
-        weights = weights[1:]  # row 0: untrained unknown token
-    return torch.from_numpy(weights).mean(dim=0).numpy()
+    return torch.from_numpy(weights[1:]).mean(dim=0).numpy()  # row 0: untrained unknown token
