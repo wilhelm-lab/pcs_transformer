@@ -5,18 +5,25 @@ build/*
 
 # Do not ignore these files:
 !.gitignore
+!LICENSE
 !*.ipynb
 !*.md
 !*.py
 !*.yml
 !*.yaml
 !*.sh
-!*.rb   # ruby
+# ruby
+!*.rb
 !*.toml
 
-!requirements.txt
+!requirements*.txt
 # package data (known PIDs / RIDs fallbacks), see pyproject.toml
 !pcs_transformer/resources/*.csv
 
 # ...even if they are in subdirectories
 !*/
+
+# build artifacts (after the !*/ re-include above, so they stay ignored)
+build/
+dist/
+*.egg-info/
