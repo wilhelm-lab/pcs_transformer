@@ -1,26 +1,71 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "pcs_transformer"
 description = "Precursor charge state prediction using a Transformer Encoder architecture in PyTorch"
 version = "0.1.0"
-dynamic = ["readme"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
 
 authors = [
         {name = "Ayla Schröder", email = "ayla.schroeder@tum.de" },
 ]
 
-classifiers=[
-        'Development Status :: 4 - Beta',
-        # Indicate who your project is intended for
-        'Intended Audience :: Computational Biologists, Developer',
-        'Topic :: Computational Mass Spectrometry',
-        # The license as you wish (should match "license" above)
-        # 'License :: OSI Approved :: BSD License',
-        'Programming Language :: Python :: 3',
-        'Programming Language :: Python :: 3.10',
-        'Programming Language :: Python :: 3.11',
-        'Programming Language :: Python :: 3.12',
-        ]
+classifiers = [
+        "Development Status :: 4 - Beta",
+        "Intended Audience :: Science/Research",
+        "Intended Audience :: Developers",
+        "Topic :: Scientific/Engineering :: Bio-Informatics",
+        "Topic :: Scientific/Engineering :: Artificial Intelligence",
+        "Programming Language :: Python :: 3",
+        "Programming Language :: Python :: 3.10",
+        "Programming Language :: Python :: 3.11",
+        "Programming Language :: Python :: 3.12",
+]
 
+# for a specific CUDA build of torch, install torch first from the PyTorch index (see README)
+dependencies = [
+        "datasets>=3",
+        "dlomix[torch]>=0.3.1,<0.4",
+        "entmax>=1.3",
+        "numpy>=1.24",
+        "pandas>=2.0",
+        "pyarrow>=14",
+        "pyyaml>=6",
+        "torch>=2.2",
+        "torchinfo>=1.8",
+        "torchmetrics>=1.0",
+        "torchview>=0.2.6",     # model graph; needs the graphviz system package
+        "tqdm>=4.60",
+        "wandb>=0.16",
+]
 
-[tool.setuptools.dynamic]
-readme = {file = ["README.md"]}
+[project.optional-dependencies]
+dev = [
+        "pre-commit",
+        "ruff",
+]
+
+[project.urls]
+Repository = "https://github.com/wilhelm-lab/pcs_transformer"
+Issues = "https://github.com/wilhelm-lab/pcs_transformer/issues"
+
+[tool.setuptools.packages.find]
+include = ["pcs_transformer*"]
+
+[tool.setuptools.package-data]
+pcs_transformer = ["resources/*.csv"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F403", "F405"]
