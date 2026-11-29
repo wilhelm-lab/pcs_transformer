@@ -29,9 +29,7 @@ from torchmetrics.classification import (
 
 # minimum predicted value for a CS to count as predicted; only used by the metrics that can't work w/o a threshold
 # (THRESHOLD_METRICS), the labels are never thresholded
-# TODO: set from the distribution of the predicted values
-# (Fig4_eval_metrics_sota/sota_eval_on_shared_pept_repo_holdout6_MS1.ipynb)
-DEFAULT_CS_PRESENCE_THRESHOLD = 0.01
+DEFAULT_CS_PRESENCE_THRESHOLD = 0.001
 
 
 def _cdf(v: torch.Tensor) -> torch.Tensor:
