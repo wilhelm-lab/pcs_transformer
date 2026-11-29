@@ -23,7 +23,7 @@ the experimental setup. From the (modified) peptide sequence, the PCS Transforme
 
 | Model flavour | Prediction | Default loss | Label column (example configs) |
 | --- | --- | --- | --- |
-| `relative` | full charge state distribution (CSD) over charges 1–6 | CRPS w/ entmax normalization | `csd_vector` |
+| `relative` | full charge state distribution (CSD) over charges 1–6 | RPS w/ entmax normalization | `csd_vector` |
 | `dominant` | dominant (most abundant) charge state | cross entropy | `dominant_cs_vector` |
 | `observed` | set of observed charge states (experimental) | binary cross entropy | |
 

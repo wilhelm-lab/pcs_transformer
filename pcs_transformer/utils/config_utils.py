@@ -98,9 +98,6 @@ def load_n_parse_config(config_path: str) -> dict:
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
 
-    if config["training"]["metric_list"] == "None":
-        config["training"]["metric_list"] = None
-
     # older configs (e.g. before per-loss-method params were introduced) have no top-level
     # "loss" section at all
     if "loss" in config:

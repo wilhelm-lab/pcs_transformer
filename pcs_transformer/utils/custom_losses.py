@@ -422,10 +422,17 @@ class CosineLoss(nn.Module):
 
 class RootCosineDistance(nn.Module):
     """
-    Cosine distance loss applied on root-transformed vectors. Aka Hellinger/Bhattacharyya distance loss.
+    Cosine distance loss applied on root-transformed vectors.
 
     Raises predictions and targets to the given exponent before computing cosine
     distance loss. Useful when working with skewed distributions.
+
+    With the default exponent 0.5 and both inputs being probability vectors (sum to 1), the
+    root-transformed vectors have unit L2 norm, so the loss equals 1 - BC(p, q), with the
+    Bhattacharyya coefficient BC = sum_i sqrt(p_i * q_i). This is the squared Hellinger distance
+    H^2 (convention H^2 = 1 - BC, range [0, 1]). It is NOT the Hellinger distance itself
+    (H = sqrt(1 - BC)) and NOT the Bhattacharyya distance (D_B = -ln BC). For other exponents
+    it has no such interpretation.
 
     Args:
         reduction (str): 'mean', 'sum', or 'none'
@@ -641,9 +648,15 @@ class JSDivergenceLoss(nn.Module):
             return loss
 
 
-class CRPSLoss(nn.Module):
+class RPSLoss(nn.Module):
     """
-    Continuous Ranked Probability Score (CRPS) for discrete ordered distributions.
+    Ranked Probability Score (RPS) for discrete, ordered distributions (here: the CSs), unnormalized:
+    sum_k (F_pred(k) - F_true(k))^2, F = cumulative distribution over the CSs.
+
+    The discrete counterpart of the continuous ranked probability score (CRPS); for integer outcomes w/ unit spacing
+    both are identical. With a one-hot label it is exactly the RPS; with a distributional label it is the squared
+    Cramer distance, which differs from the expected RPS (label = probability of observing each CS) only by a term
+    depending on the label alone.
 
     Author:
         Ayla Schröder
@@ -666,7 +679,7 @@ class CRPSLoss(nn.Module):
             y_true (Tensor): target distributions, shape (N, C)
 
         Returns:
-            CRPS loss
+            RPS loss
         """
 
         if self.norm_fn is not None:
@@ -676,7 +689,7 @@ class CRPSLoss(nn.Module):
         cdf_pred = torch.cumsum(y_pred, dim=1)
         cdf_true = torch.cumsum(y_true, dim=1)
 
-        # CRPS per sample
+        # RPS per sample
         loss = torch.sum((cdf_pred - cdf_true) ** 2, dim=1)
 
         if self.reduction == "mean":
@@ -689,7 +702,7 @@ class CRPSLoss(nn.Module):
 
 class WassersteinRootCosineLoss(nn.Module):
     """
-    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Distance (Hellinger).
+    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Distance (squared Hellinger distance).
 
     The final loss is computed as:
         loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
@@ -740,17 +753,17 @@ class WassersteinRootCosineLoss(nn.Module):
         return combi_loss
 
 
-class CRPS_RootCosineLoss(nn.Module):
+class RPS_RootCosineLoss(nn.Module):
     """
-    A composite loss combining CRPS and Root Cosine Distance.
+    A composite loss combining RPS and Root Cosine Distance (squared Hellinger distance).
 
     The final loss is computed as:
-        loss = combi_factor * CRPS + (1 - combi_factor) * RootCosine
+        loss = combi_factor * RPS + (1 - combi_factor) * RootCosine
     Args:
         reduction (str): loss reduction.
         normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
             None (predictions are already probability vectors), see assign_normalization_fn().
-        combi_factor (float, optional): Weight for CRPS loss.
+        combi_factor (float, optional): Weight for RPS loss.
             Must be in [0, 1]. Defaults to 0.5.
         exponent (float, optional): Exponent for Root Cosine Distance.
             Defaults to 0.5.
@@ -764,14 +777,14 @@ class CRPS_RootCosineLoss(nn.Module):
         self.reduction = reduction
         self.combi_factor = combi_factor
 
-        self.crps_loss = CRPSLoss(reduction=self.reduction, normalization=normalization)
+        self.rps_loss = RPSLoss(reduction=self.reduction, normalization=normalization)
         self.root_cosine_loss = RootCosineDistance(
             reduction=self.reduction, normalization=normalization, exponent=exponent
         )
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted CRPS + Root Cosine Distance loss.
+        Computes the weighted RPS + Root Cosine Distance loss.
 
         Args:
             y_pred (torch.Tensor): Predicted logits or probabilities.
@@ -779,10 +792,10 @@ class CRPS_RootCosineLoss(nn.Module):
         Returns:
             torch.Tensor: Scalar composite loss.
         """
-        loss_crps = self.crps_loss(y_pred, y_true)
+        loss_rps = self.rps_loss(y_pred, y_true)
         loss_rcos = self.root_cosine_loss(y_pred, y_true)
 
-        combi_loss = self.combi_factor * loss_crps + (1 - self.combi_factor) * loss_rcos
+        combi_loss = self.combi_factor * loss_rps + (1 - self.combi_factor) * loss_rcos
 
         return combi_loss
 

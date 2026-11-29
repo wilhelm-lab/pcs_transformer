@@ -181,7 +181,7 @@ def train_val_pipeline(hyperparameters):
             else:
                 (
                     val_loss_sum,
-                    eval_metrics_per_batch,
+                    val_eval_metrics,
                     trimmed_val,
                     dom_cs_mcc,
                     val_loss_untrimmed_sum,
@@ -194,9 +194,10 @@ def train_val_pipeline(hyperparameters):
                     # only relevant for the "relative" (CSD) model flavour; defaults to False
                     # (matching calc_loss()'s own default) so other flavours don't need to set it
                     multimodal_weighting=config.loss.get("multimodal_weighting", False),
-                    training_kwargs=config.training,
                     device=device,
                     num_charges=config.model["num_charges"],
+                    # the CSD evaluation metrics need CSD labels
+                    csd_eval_metrics=config.model["model_flavour"] == "relative",
                     return_trimmed=return_trimmed,
                 )
                 save_trimmed(trimmed_val, "val", epoch)
@@ -205,9 +206,9 @@ def train_val_pipeline(hyperparameters):
                 val_loader_len = len(data.tensor_val_data)
                 eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
                 eval_metrics_per_epoch["val_loss_untrimmed"] = val_loss_untrimmed_sum / val_loader_len
-                # other metrics were accumulated over validation batches
-                for key, val in eval_metrics_per_batch.items():
-                    eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+                # already means across the whole validation set, per single- & multi-CS sequences
+                for key, val in val_eval_metrics.items():
+                    eval_metrics_per_epoch[f"val_{key}"] = val
                 # already a value across the whole validation set
                 eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch

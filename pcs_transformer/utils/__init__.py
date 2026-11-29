@@ -87,4 +87,11 @@ __all__ = [
     "load_known_pid_map",
     "save_known_pids",
     "evaluate_predictions_per_group",
+    "eval_metric_means",
+    "number_diff_cs_of",
+    "SEQ_METRIC_FUNCTIONS",
+    "DEFAULT_SEQ_METRICS",
+    "THRESHOLD_METRICS",
+    "MULTI_CS_ONLY_METRICS",
+    "DEFAULT_CS_PRESENCE_THRESHOLD",
 ]

@@ -1,5 +1,12 @@
-"""Evaluation metrics: sequence-wise CSD metrics (mostly the custom losses as metrics), dominant CS classification
-metrics (MCC) & the evaluation of inference results per group
+"""Evaluation metrics: sequence-wise CSD metrics, dominant CS classification metrics (MCC) & the evaluation of
+inference results per group
+
+All sequence-wise CSD metrics expect the predictions AND the labels to already be in probability space (each row a
+probability vector over the CSs, index 0 = CS 1). No normalization of any kind is applied here, e.g. the outputs of
+sota models w/ a softmax output layer are evaluated as they are. The metrics are pure tensor functions, independent
+of the loss functions in custom_losses.py (those normalize & clamp their inputs).
+
+Single- & multi-CS sequences are defined by the label: number of CSs w/ a non-zero label value (number_diff_cs).
 
 Author: Ayla Schröder
 """
@@ -9,7 +16,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 from torchmetrics.classification import (
     MulticlassAccuracy,
@@ -21,47 +27,165 @@ from torchmetrics.classification import (
     MulticlassSpecificity,
 )
 
-from .custom_losses import (
-    AdjustedMAELoss,
-    AdjustedMSELoss,
-    CosineLoss,
-    CRPSLoss,
-    EuclideanDistanceLoss,
-    JSDivergenceLoss,
-    RootCosineDistance,
-    WassersteinLoss,
-)
+# minimum predicted value for a CS to count as predicted; only used by the metrics that can't work w/o a threshold
+# (THRESHOLD_METRICS), the labels are never thresholded
+# TODO: set from the distribution of the predicted values
+# (Fig4_eval_metrics_sota/sota_eval_on_shared_pept_repo_holdout6_MS1.ipynb)
+DEFAULT_CS_PRESENCE_THRESHOLD = 0.01
 
 
-class EuclideanSimilarity(nn.Module):
-    """Euclidean similarity metric.
-    Similarity derived from Euclidean distance.
-    1 means identical, 0 means maximally different (distance = sqrt(2))
+def _cdf(v: torch.Tensor) -> torch.Tensor:
+    """cumulative distribution over the CSs"""
+    return torch.cumsum(v, dim=-1)
 
-    Args:
-        reduction (str): reduction method to apply, must be in ['none', 'mean',
-            'sum']. 'none' returns per sequence output.
-        normalization (str or None): normalization of the predictions, see EuclideanDistanceLoss.
 
-    Author:
-        Ayla Schröder
+def _charges(v: torch.Tensor) -> torch.Tensor:
+    """CS values 1..n matching the last dimension of v"""
+    return torch.arange(1, v.shape[-1] + 1, dtype=v.dtype, device=v.device)
+
+
+def euclidean_distance(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """L2 distance ||pred - label||_2 per sequence, range [0, sqrt(2)]. Order of the CSs not considered.
+
+    Author: Ayla Schröder
     """
+    return torch.linalg.vector_norm(pred - label, ord=2, dim=-1)
 
-    def __init__(self, reduction, normalization):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.euclid_dist = EuclideanDistanceLoss(reduction=reduction, normalization=normalization)
 
-    def forward(self, y_pred, y_true):
-        """1 - euclidean distance / sqrt(2) of predicted & true vectors (probability vectors)"""
-        euclid_distance = self.euclid_dist(y_pred, y_true)
-        euclid_similarity = 1 - euclid_distance / np.sqrt(2)
-        return euclid_similarity
+def total_variation(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Total variation distance 0.5 * sum |pred - label| per sequence, range [0, 1]: the predicted mass on the wrong
+    CSs. Equals MAE * n_CS / 2, but in contrast to the MAE independent of the length of the CS vectors.
+
+    Author: Ayla Schröder
+    """
+    return 0.5 * torch.sum(torch.abs(pred - label), dim=-1)
+
+
+def hellinger_distance(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Hellinger distance H = sqrt(1 - BC) per sequence, w/ the Bhattacharyya coefficient BC = sum sqrt(pred * label),
+    range [0, 1]. Order of the CSs not considered; sensitive to missing / additional CSs (the square root boosts small
+    values). H^2 = 1 - BC is what custom_losses.RootCosineDistance computes.
+
+    Author: Ayla Schröder
+    """
+    bc = torch.sum(torch.sqrt(pred * label), dim=-1)
+    # float rounding can give BC slightly > 1
+    return torch.sqrt(torch.clamp(1.0 - bc, min=0.0))
+
+
+def wasserstein_1(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """1-Wasserstein distance (earth mover's distance) per sequence, in units of CSs: sum_k |F_pred(k) - F_label(k)|,
+    range [0, n_CS - 1]. Considers the order of the CSs, deviations by several CSs cost more (linearly).
+
+    Author: Ayla Schröder
+    """
+    return torch.sum(torch.abs(_cdf(pred) - _cdf(label)), dim=-1)
+
+
+def ranked_probability_score(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Ranked probability score (RPS), unnormalized, per sequence: sum_k (F_pred(k) - F_label(k))^2, range
+    [0, n_CS - 1]. Considers the order of the CSs; same as W1 for a shift of the whole mass, more lenient on spread
+    mass. For a distributional label: squared Cramer distance (see custom_losses.RPSLoss).
+
+    Author: Ayla Schröder
+    """
+    return torch.sum((_cdf(pred) - _cdf(label)) ** 2, dim=-1)
+
+
+def mean_charge(v: torch.Tensor) -> torch.Tensor:
+    """expected CS sum_z v_z * z per sequence (v: probability vector, index 0 = CS 1)"""
+    return torch.sum(v * _charges(v), dim=-1)
+
+
+def charge_spread(v: torch.Tensor) -> torch.Tensor:
+    """standard deviation of the CS sqrt(sum_z v_z * (z - mean_charge)^2) per sequence"""
+    mu = mean_charge(v).unsqueeze(-1)
+    return torch.sqrt(torch.clamp(torch.sum(v * (_charges(v) - mu) ** 2, dim=-1), min=0.0))
+
+
+def delta_mean_charge(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Signed mean-charge difference E_pred[z] - E_label[z] per sequence, in CSs. > 0: CSD predicted too high.
+    |delta| <= W1, equality iff the CDFs don't cross.
+
+    Author: Ayla Schröder
+    """
+    return mean_charge(pred) - mean_charge(label)
+
+
+def delta_charge_spread(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Signed difference of the CS standard deviations sd_pred - sd_label per sequence, in CSs. > 0: CSD predicted
+    too broad, < 0: too peaked.
+
+    Author: Ayla Schröder
+    """
+    return charge_spread(pred) - charge_spread(label)
+
+
+def exact_set_match(pred: torch.Tensor, label: torch.Tensor, threshold: float) -> torch.Tensor:
+    """1.0 if the set of predicted CSs (pred >= threshold) equals the set of label CSs (label > 0), else 0.0, per
+    sequence. The mean is the exact-set-match rate. Labels are not thresholded.
+
+    Author: Ayla Schröder
+    """
+    return torch.all((pred >= threshold) == (label > 0), dim=-1).to(pred.dtype)
+
+
+def label_mass_missed(pred: torch.Tensor, label: torch.Tensor, threshold: float) -> torch.Tensor:
+    """Label mass on the CSs that are not predicted (pred < threshold) per sequence, range [0, 1]: missing CSs.
+
+    Author: Ayla Schröder
+    """
+    return torch.sum(label * (pred < threshold), dim=-1)
+
+
+def mass_outside_label_cs(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Predicted mass on CSs w/o label mass (label == 0) per sequence, range [0, 1]: additional CSs. No threshold,
+    i.e. small non-zero predicted values (e.g. softmax tails) count as they are.
+
+    Author: Ayla Schröder
+    """
+    return torch.sum(pred * (label == 0), dim=-1)
+
+
+def _ratio_on_label_cs(pred: torch.Tensor, label: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """prediction renormalized to the label CSs (label > 0) & a mask of the sequences the ratio metrics are defined for:
+    multi-CS label (>= 2 CSs) and >= 2 non-zero predicted values on the label CSs"""
+    on_label = label > 0
+    pred_on_label = pred * on_label
+    valid = (on_label.sum(dim=-1) >= 2) & (((pred > 0) & on_label).sum(dim=-1) >= 2)
+    mass = pred_on_label.sum(dim=-1, keepdim=True)
+    pred_renorm = pred_on_label / torch.where(mass > 0, mass, torch.ones_like(mass))
+    return pred_renorm, valid
+
+
+def ratio_tv(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Ratio TV per sequence: total variation distance between the label & the prediction renormalized to the label
+    CSs, range [0, 1]. Only the ratios between the label CSs count, not the mass on other CSs.
+    NaN for single-CS labels & if < 2 predicted values on the label CSs are non-zero (ratio not defined).
+
+    Author: Ayla Schröder
+    """
+    pred_renorm, valid = _ratio_on_label_cs(pred, label)
+    tv = 0.5 * torch.sum(torch.abs(pred_renorm - label), dim=-1)
+    return torch.where(valid, tv, torch.full_like(tv, float("nan")))
+
+
+def signed_ratio_tv(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Signed ratio error per sequence: renormalized prediction (see ratio_tv) minus label at the label's dominant CS,
+    range [-1, 1]. > 0: CSD predicted too peaked towards the dominant CS. For 2-CS labels |signed| = ratio TV.
+    NaN where ratio_tv is NaN & for labels w/o a unique dominant CS (e.g. 0.5 / 0.5).
+
+    Author: Ayla Schröder
+    """
+    pred_renorm, valid = _ratio_on_label_cs(pred, label)
+    label_max, dom = torch.max(label, dim=-1, keepdim=True)
+    unique_dom = (label == label_max).sum(dim=-1) == 1
+    signed = (torch.gather(pred_renorm, -1, dom) - label_max).squeeze(-1)
+    return torch.where(valid & unique_dom, signed, torch.full_like(signed, float("nan")))
 
 
 def pcc_per_sequence(y_true, y_pred, eps=1e-8):
-    """Pearson correlation coefficient per sequence.
+    """Pearson correlation coefficient per sequence. (because reported for Guan & CPred models)
 
     Args:
         y_true (torch.Tensor): true labels
@@ -71,6 +195,8 @@ def pcc_per_sequence(y_true, y_pred, eps=1e-8):
     Returns:
         torch.Tensor: Pearson correlation coefficient per sequence
 
+    Author:
+        Ayla Schröder
     """
     y_true_centered = y_true - torch.mean(y_true, dim=-1, keepdim=True)
     y_pred_centered = y_pred - torch.mean(y_pred, dim=-1, keepdim=True)
@@ -83,205 +209,147 @@ def pcc_per_sequence(y_true, y_pred, eps=1e-8):
     return pcc
 
 
-def spectral_distance(y_true, y_pred, eps=1e-8):
-    """Spectral distance metric.
+def cosine_similarity(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
+    """Cosine similarity per sequence, range [0, 1] for probability vectors (as reported by Gorshkov et al.).
 
-    Adjusted from dlomix to work w/ CSD vectors.
-
-    Calculates the spectral distance between true and predicted intensity vectors.
-    The spectral distance is a metric for comparing the similarity between two intensity vectors.
-
-    Normalized spectral angles between true and pred vectors
-
-    > arccos(1*1 + 0*0) = 0 -> SL = 0 -> high correlation
-
-    > arccos(0*1 + 1*0) = pi/2 -> SL = 1 -> low correlation
-
+    Author: Ayla Schröder
     """
-
-    # Cast to float32
-    y_true = y_true.float()
-    y_pred = y_pred.float()
-
-    # L2-normalized vectors
-    pred_norm = F.normalize(y_pred, p=2, dim=-1, eps=eps)
-    true_norm = F.normalize(y_true, p=2, dim=-1, eps=eps)
-
-    # Dot product
-    product = torch.sum(pred_norm * true_norm, dim=1)
-
-    # Clip to valid arccos range
-    product = torch.clamp(product, -1.0 + eps, 1.0 - eps)
-
-    # Spectral angle
-    arccos = torch.acos(product)
-
-    # Return normalized distance
-    return 2 * arccos / np.pi
+    return F.cosine_similarity(pred, label, dim=-1)
 
 
-def spectral_angle(y_true, y_pred):
-    """Spectral angle metric.
-    1 means identical, 0 means maximally different
+# the fixed set of sequence-wise CSD evaluation metrics: name -> function(pred, label)
+SEQ_METRIC_FUNCTIONS = {
+    "wasserstein": wasserstein_1,
+    "euclid_dist": euclidean_distance,
+    "tv": total_variation,
+    "hellinger": hellinger_distance,
+    "delta_mean_cs": delta_mean_charge,
+    "delta_cs_spread": delta_charge_spread,
+    "exact_set_match": exact_set_match,
+    "mass_outside_label_cs": mass_outside_label_cs,
+    "label_mass_missed": label_mass_missed,
+    "ratio_tv": ratio_tv,
+    "signed_ratio_tv": signed_ratio_tv,
+    "rps": ranked_probability_score,
+    "pcc": lambda pred, label: pcc_per_sequence(label, pred),
+    "cosine_sim": cosine_similarity,
+}
+# metrics that can't work w/o a threshold on the predicted values (additional argument threshold)
+THRESHOLD_METRICS = ("exact_set_match", "label_mass_missed")
+# metrics only defined for multi-CS labels (NaN for single-CS labels)
+MULTI_CS_ONLY_METRICS = ("ratio_tv", "signed_ratio_tv")
 
-    Args:
-        y_true (torch.Tensor): true labels
-        y_pred (torch.Tensor): predicted labels
-    Returns:
-        torch.Tensor: spectral angle similarity
-
-    Author:
-        Ayla Schröder
-    """
-    return 1 - spectral_distance(y_true, y_pred)
+DEFAULT_SEQ_METRICS = list(SEQ_METRIC_FUNCTIONS)
 
 
-LOGIT_ONLY_METRICS = ("soft_ce", "cross_entropy", "kl_div")
-
-DEFAULT_SEQ_METRICS = [
-    "euclid_dist",
-    "mse",
-    "mae",
-    "cosine_dist",
-    "root_cosine_dist",
-    "wasserstein",
-    "js_div",
-    "pcc",
-]
+def number_diff_cs_of(label: torch.Tensor) -> torch.Tensor:
+    """number of CSs w/ a non-zero label value per sequence (1: single-CS, > 1: multi-CS)"""
+    return (label > 0).sum(dim=-1)
 
 
 def apply_eval_metrics_per_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
     eval_metrics_per_seq: dict,
-    device: torch.device,
+    cs_presence_threshold: float = DEFAULT_CS_PRESENCE_THRESHOLD,
 ) -> dict:
-    """apply evaluation metrics to predicted and actual labels. Per metric,
-    returns 1 value per sequence/entry of the input tensors
+    """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 value per sequence/entry of the
+    input tensors
 
     This method can be called once per batch or on a whole dataset.
 
-    IMPORTANT: predicted_label AND actual_label must both already be in probability space (each row
-    is a probability vector, e.g. the entmax15-normalized model output). NO normalization is applied
-    here, so passing logits gives wrong metric values.
+    IMPORTANT: predicted_label AND actual_label must both already be in probability space (each row is a probability
+    vector, e.g. the entmax15-normalized model output or the softmax output of a sota model). NO normalization is
+    applied here, so passing logits gives wrong metric values.
 
     Args:
-        predicted_label (torch.Tensor): predicted labels, probability vectors
-        actual_label (torch.Tensor): actual labels, probability vectors
-        eval_metrics_per_seq (dict): dictionary to store evaluation metrics; the keys define which
-            metrics are computed. The metrics "soft_ce", "cross_entropy" and "kl_div" are not
-            supported (they require logits) and raise a ValueError.
-        device (torch.device): device where the tensors are
+        predicted_label (torch.Tensor): predicted labels, probability vectors, shape (n, n_CS)
+        actual_label (torch.Tensor): actual labels, probability vectors, same shape
+        eval_metrics_per_seq (dict): {metric name: list}; the keys define which metrics are computed (keys of
+            SEQ_METRIC_FUNCTIONS), the per-sequence values (1 tensor per call) are appended to the lists.
+        cs_presence_threshold (float, optional): minimum predicted value for a CS to count as predicted, only for
+            THRESHOLD_METRICS. Defaults to DEFAULT_CS_PRESENCE_THRESHOLD.
     Returns:
         dict (eval_metrics_per_seq): dictionary with sequence-wise values per evaluation metric
+    Raises:
+        ValueError: for metric names not in SEQ_METRIC_FUNCTIONS
 
     Author: Ayla Schröder
     """
-    unsupported = [m for m in LOGIT_ONLY_METRICS if m in eval_metrics_per_seq.keys()]
-    if unsupported:
-        raise ValueError(
-            f"""The metrics {unsupported} require logits, but apply_eval_metrics_per_seq expects probability vectors
-            - not supported."""
-        )
+    unknown = [m for m in eval_metrics_per_seq if m not in SEQ_METRIC_FUNCTIONS]
+    if unknown:
+        raise ValueError(f"unknown evaluation metrics {unknown}, choose from: {', '.join(SEQ_METRIC_FUNCTIONS)}")
 
-    # the custom loss functions are reused as evaluation metrics
-    # TODO clean this up, also via dict - need to handle diff. params required for certain metrics
-
-    if "euclid_dist" in eval_metrics_per_seq.keys():
-        ed = EuclideanDistanceLoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["euclid_dist"].append(ed(predicted_label, actual_label))
-    if "euclid_sim" in eval_metrics_per_seq.keys():
-        es = EuclideanSimilarity(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["euclid_sim"].append(es(predicted_label, actual_label))
-    if "mse" in eval_metrics_per_seq.keys():
-        mse = AdjustedMSELoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["mse"].append(mse(predicted_label, actual_label))
-    if "masked_mse" in eval_metrics_per_seq.keys():
-        # masked MSE - leaving out charge states where both vectors are 0
-        mmse = AdjustedMSELoss(reduction="none", normalization=None, masking=True).to(device)
-        eval_metrics_per_seq["masked_mse"].append(mmse(predicted_label, actual_label))
-    if "mae" in eval_metrics_per_seq.keys():
-        mae = AdjustedMAELoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["mae"].append(mae(predicted_label, actual_label))
-    if "masked_mae" in eval_metrics_per_seq.keys():
-        # masked MAE - leaving out charge states where both vectors are 0
-        mmae = AdjustedMAELoss(reduction="none", normalization=None, masking=True).to(device)
-        eval_metrics_per_seq["masked_mae"].append(mmae(predicted_label, actual_label))
-    if "cosine_dist" in eval_metrics_per_seq.keys():
-        cos = CosineLoss(reduction="none").to(device)
-        eval_metrics_per_seq["cosine_dist"].append(cos(predicted_label, actual_label))
-    if "root_cosine_dist" in eval_metrics_per_seq.keys():
-        rcs = RootCosineDistance(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["root_cosine_dist"].append(rcs(predicted_label, actual_label))
-    if "wasserstein" in eval_metrics_per_seq.keys():
-        ws = WassersteinLoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["wasserstein"].append(ws(predicted_label, actual_label))
-    if "js_div" in eval_metrics_per_seq.keys():
-        js = JSDivergenceLoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["js_div"].append(js(predicted_label, actual_label))
-    if "crps" in eval_metrics_per_seq.keys():
-        crps = CRPSLoss(reduction="none", normalization=None).to(device)
-        eval_metrics_per_seq["crps"].append(crps(predicted_label, actual_label))
-
-    if "pcc" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["pcc"].append(pcc_per_sequence(predicted_label, actual_label))
-    if "spectral_angle" in eval_metrics_per_seq.keys():
-        eval_metrics_per_seq["spectral_angle"].append(spectral_angle(actual_label, predicted_label))
+    for metric, values in eval_metrics_per_seq.items():
+        fn = SEQ_METRIC_FUNCTIONS[metric]
+        if metric in THRESHOLD_METRICS:
+            values.append(fn(predicted_label, actual_label, threshold=cs_presence_threshold))
+        else:
+            values.append(fn(predicted_label, actual_label))
 
     return eval_metrics_per_seq
+
+
+CS_CATEGORIES = ("single_cs", "multi_cs")
 
 
 def apply_eval_metrics_mean_across_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,
-    eval_metrics_mean_across_seq: dict,
-    device: torch.device,
+    eval_metric_sums: dict | None = None,
+    metrics: list | tuple = DEFAULT_SEQ_METRICS,
+    cs_presence_threshold: float = DEFAULT_CS_PRESENCE_THRESHOLD,
 ) -> dict:
-    """apply evaluation metrics to predicted and actual labels. Per metric, returns 1 (mean) value across whole batch.
+    """accumulate the sums & counts of the sequence-wise evaluation metrics, separately for single- & multi-CS
+    sequences (defined by the label), e.g. across the batches of the validation set. The exact means across all
+    sequences are then given by eval_metric_means().
 
-    IMPORTANT: predicted_label AND actual_label must both already be in probability space (each row
-    is a probability vector, e.g. the entmax15-normalized model output). NO normalization is applied
-    here, so passing logits gives wrong metric values.
+    NaN values (e.g. the ratio metrics for single-CS labels) are not counted.
 
-    This method is called once per batch. Each time, the eval metric outputs (mean per batch) are successively added
-    to the corresponding entry in the dict eval_metrics_mean_across_seq.
-    These summed mean metrics per batch will later be divided by the of batches.
+    IMPORTANT: predicted_label AND actual_label must both already be in probability space, see
+    apply_eval_metrics_per_seq().
 
     Args:
-        predicted_label (torch.Tensor): predicted labels
-        actual_label (torch.Tensor): actual labels
-        eval_metrics_mean_across_seq (dict): dictionary to store evaluation metrics.
-            Format: {metric_name: metric_value}, where metric_value is a single value,
-            this value is zero in the beginning, to which the mean metric value
-            per batch is added in each call of this method.
-        device (torch.device): device where the tensors are
+        predicted_label (torch.Tensor): predicted labels, probability vectors
+        actual_label (torch.Tensor): actual labels, probability vectors
+        eval_metric_sums (dict | None, optional): output of the previous call, None in the first call. Format:
+            {f"{metric}_{single_cs|multi_cs}": {"sum": float, "n": int}}
+        metrics (list | tuple, optional): metrics to compute (keys of SEQ_METRIC_FUNCTIONS). Defaults to
+            DEFAULT_SEQ_METRICS (the fixed set).
+        cs_presence_threshold (float, optional): see apply_eval_metrics_per_seq()
     Returns:
-        dict (eval_metrics_mean_across_seq): dictionary with summed-up batch-wise mean per evaluation metric
+        dict (eval_metric_sums): updated sums & counts
 
     Author: Ayla Schröder
     """
-    # create copy of eval_metrics_mean_across_seq dict, but empty, to not mix per batch & per seq. values
-    eval_metrics_mean_across_seq_local = {}
-    for k, v in eval_metrics_mean_across_seq.items():
-        eval_metrics_mean_across_seq_local[k] = []
+    if eval_metric_sums is None:
+        eval_metric_sums = {f"{m}_{cat}": {"sum": 0.0, "n": 0} for m in metrics for cat in CS_CATEGORIES}
 
-    # feed predicted_label, actual_label and eval_metrics_mean_across_seq_local to sequence-wise method
-    eval_metrics_mean_across_seq_local = apply_eval_metrics_per_seq(
+    per_seq = apply_eval_metrics_per_seq(
         predicted_label=predicted_label,
         actual_label=actual_label,
-        eval_metrics_per_seq=eval_metrics_mean_across_seq_local,
-        device=device,
+        eval_metrics_per_seq={m: [] for m in metrics},
+        cs_presence_threshold=cs_presence_threshold,
     )
+    multi_cs = number_diff_cs_of(actual_label) > 1
 
-    # form mean per metric
-    for k, v in eval_metrics_mean_across_seq_local.items():
-        if k == "val_loss" or k == "train_loss" or len(v) == 0:
-            continue
-        else:
-            # v is a list with a single tensor in it
-            eval_metrics_mean_across_seq[k] += v[0].mean().item()
+    for metric, values in per_seq.items():
+        values = values[0]
+        for cat, mask in zip(CS_CATEGORIES, (~multi_cs, multi_cs)):
+            selected = values[mask & ~torch.isnan(values)]
+            eval_metric_sums[f"{metric}_{cat}"]["sum"] += selected.sum().item()
+            eval_metric_sums[f"{metric}_{cat}"]["n"] += selected.numel()
 
-    return eval_metrics_mean_across_seq
+    return eval_metric_sums
+
+
+def eval_metric_means(eval_metric_sums: dict) -> dict:
+    """means from the sums & counts of apply_eval_metrics_mean_across_seq(): {f"{metric}_{single_cs|multi_cs}": mean},
+    NaN if there was no (non-NaN) value
+
+    Author: Ayla Schröder
+    """
+    return {k: (v["sum"] / v["n"] if v["n"] > 0 else float("nan")) for k, v in eval_metric_sums.items()}
 
 
 def global_multiclass_classification_eval_metrices(
@@ -355,8 +423,8 @@ def dominant_cs_mcc(predicted_cs, dominant_cs, num_charges: int = 6, one_based: 
     """
     offset = 1 if one_based else 0
     return global_multiclass_classification_eval_metrices(
-        predicted_label=torch.as_tensor(np.asarray(predicted_cs), dtype=torch.long) - offset,
-        actual_label=torch.as_tensor(np.asarray(dominant_cs), dtype=torch.long) - offset,
+        predicted_label=torch.as_tensor(np.array(predicted_cs), dtype=torch.long) - offset,
+        actual_label=torch.as_tensor(np.array(dominant_cs), dtype=torch.long) - offset,
         global_eval_metrics={"mcc": 0.0},
         nr_of_charge_states=num_charges,
     )["mcc"].item()
@@ -382,10 +450,15 @@ def evaluate_predictions_per_group(
     num_charges: int,
     group_cols: tuple | list = ("PXD_id", "raw_file_int_categ"),
     seq_metric_list: list = DEFAULT_SEQ_METRICS,
+    cs_presence_threshold: float = DEFAULT_CS_PRESENCE_THRESHOLD,
+    split_single_multi_cs: bool = True,
     chunk_size: int = 100_000,
     tag: str = "",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Evaluate the per-sequence predictions of inference_utils.run_inference(), per group.
+    """Evaluate the per-sequence predictions of inference_utils.run_inference() (or of a sota model), per group.
+
+    IMPORTANT: csd_vector & csd_prediction must both already be in probability space, NO normalization is applied
+    (see apply_eval_metrics_per_seq()).
 
     Args:
         per_seq_df (pd.DataFrame): output of run_inference(): one row per sequence across all groups,
@@ -396,8 +469,12 @@ def evaluate_predictions_per_group(
         group_cols (tuple | list, optional): columns defining one group. Defaults to
             ("PXD_id", "raw_file_int_categ").
         seq_metric_list (list, optional): sequence-wise CSD metrics to compute (keys of
-            apply_eval_metrics_per_seq); only used if the table has csd_vector & csd_prediction.
-            Defaults to DEFAULT_SEQ_METRICS.
+            SEQ_METRIC_FUNCTIONS); only used if the table has csd_vector & csd_prediction.
+            Defaults to DEFAULT_SEQ_METRICS (the fixed set).
+        cs_presence_threshold (float, optional): minimum predicted value for a CS to count as predicted, only for
+            THRESHOLD_METRICS. Defaults to DEFAULT_CS_PRESENCE_THRESHOLD.
+        split_single_multi_cs (bool, optional): additionally group by single- vs multi-CS sequences (column
+            multi_cs, from number_diff_cs). Defaults to True.
         chunk_size (int, optional): number of sequences per metric computation batch. Defaults to 100_000.
         tag (str, optional): suffix of the output file names. Defaults to "".
 
@@ -405,9 +482,10 @@ def evaluate_predictions_per_group(
         tuple[pd.DataFrame, pd.DataFrame]: (per_seq_metrics_df, per_group_metrics_df).
             * per_seq_metrics_df: 1 row per sequence (same row order as per_seq_df): group columns,
               modified_sequence, dominant_cs, predicted_dom_cs, dom_cs_error, loss and for CSD
-              number_diff_cs plus one column per metric.
-            * per_group_metrics_df: 1 row per group: group columns, n, mean/median/std of loss,
-              dom_cs_error and each metric, and the MCC of the dominant CS.
+              number_diff_cs (from the label), multi_cs plus one column per metric.
+            * per_group_metrics_df: 1 row per group (& per single/multi-CS): group columns, multi_cs, n, mean/median
+              of loss, dom_cs_error and each metric (NaN values, e.g. of the ratio metrics, are skipped), and the
+              MCC of the dominant CS.
         Saved as eval_metrics_per_sequence<tag>.parquet & eval_metrics_per_group<tag>.parquet in outdir.
 
     Author: Ayla Schröder
@@ -423,6 +501,8 @@ def evaluate_predictions_per_group(
         value_cols = ["dom_cs_error"]
     else:
         value_cols = []
+    if "loss" in per_seq.columns:
+        value_cols.append("loss")
 
     if "csd_prediction" in per_seq_df.columns and "csd_vector" in per_seq_df.columns:
         metrics = list(seq_metric_list)
@@ -430,35 +510,35 @@ def evaluate_predictions_per_group(
         label_all = np.stack(per_seq_df["csd_vector"].to_numpy())
         collected = {m: [] for m in metrics}
         for start in range(0, len(per_seq_df), chunk_size):
-            chunk = {m: [] for m in metrics}
             chunk = apply_eval_metrics_per_seq(
                 predicted_label=torch.tensor(pred_all[start : start + chunk_size], dtype=torch.float32),
                 actual_label=torch.tensor(label_all[start : start + chunk_size], dtype=torch.float32),
-                eval_metrics_per_seq=chunk,
-                device="cpu",
+                eval_metrics_per_seq={m: [] for m in metrics},
+                cs_presence_threshold=cs_presence_threshold,
             )
             for m in metrics:
                 collected[m].append(torch.cat(chunk[m]).numpy())
         for m in metrics:
             per_seq[m] = np.concatenate(collected[m])
-        per_seq["number_diff_cs"] = (label_all != 0).sum(axis=1)
+        per_seq["number_diff_cs"] = (label_all > 0).sum(axis=1)
         value_cols += metrics
+
+    split = split_single_multi_cs and "number_diff_cs" in per_seq.columns
+    if split:
+        per_seq["multi_cs"] = per_seq["number_diff_cs"] > 1
+    agg_cols = group_cols + (["multi_cs"] if split else [])
 
     per_seq.to_parquet(outdir / f"eval_metrics_per_sequence{tag}.parquet", index=False)
 
     if "predicted_dom_cs" in per_seq.columns:
-        # per group: mean, median & std of the sequence-wise values, and the global dominant CS MCC
-        agg = per_seq.groupby(group_cols)[value_cols].agg(
-            [
-                "mean",
-                "median",  # , "std"
-            ]
-        )
+        # per group: mean & median of the sequence-wise values, and the global dominant CS MCC
+        grouped = per_seq.groupby(agg_cols)
+        agg = grouped[value_cols].agg(["mean", "median"])
         agg.columns = [f"{stat}_{col}" for col, stat in agg.columns]
         per_group = agg.reset_index()
-        per_group.insert(len(group_cols), "n", per_seq.groupby(group_cols).size().values)
+        per_group.insert(len(agg_cols), "n", grouped.size().values)
 
-        per_group["mcc"] = [dominant_cs_mcc_of(sdf, num_charges=num_charges) for _, sdf in per_seq.groupby(group_cols)]
+        per_group["mcc"] = [dominant_cs_mcc_of(sdf, num_charges=num_charges) for _, sdf in grouped]
 
         per_group.to_parquet(outdir / f"eval_metrics_per_group{tag}.parquet", index=False)
 

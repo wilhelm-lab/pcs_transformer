@@ -24,6 +24,7 @@ from torchview import draw_graph
 from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
     dominant_cs_mcc,
+    eval_metric_means,
 )
 from .loss_utils import calc_loss, calc_mean_loss
 
@@ -615,9 +616,9 @@ def validate_one_epoch(
     criterion,
     loss_percentile_excl_from_mean,
     multimodal_weighting,
-    training_kwargs,
     device,
     num_charges: int,
+    csd_eval_metrics: bool = True,
     return_trimmed: bool = False,
 ):
     """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
@@ -630,13 +631,16 @@ def validate_one_epoch(
         loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
             calculation (loss trimming)
         multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
-        training_kwargs (dict): training section of the config (metric_list: the evaluation metrics)
         device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
+        csd_eval_metrics (bool): whether to compute the fixed set of sequence-wise CSD evaluation metrics
+            (evaluation_utils.DEFAULT_SEQ_METRICS), only meaningful for CSD (relative) models
         return_trimmed (bool): whether to return trimmed samples
     Returns:
         float: sum of validation losses for the epoch
-        dict: evaluation metrics, summed batch means
+        dict: evaluation metrics, means across the whole validation set, separately for single- & multi-CS sequences
+            ({f"{metric}_{single_cs|multi_cs}": mean}, see evaluation_utils.eval_metric_means()); empty if
+            csd_eval_metrics is False
         trimmed : dict | None
             Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
             prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
@@ -653,13 +657,9 @@ def validate_one_epoch(
     model.eval()
     val_loss_sum = 0.0
     val_loss_untrimmed_sum = 0.0
-    eval_metrics_per_batch = {}
+    eval_metric_sums = None
     trimmed_batches = []
     pred_dom_cs, label_dom_cs = [], []
-
-    if training_kwargs["metric_list"] is not None:
-        for met in training_kwargs["metric_list"]:
-            eval_metrics_per_batch[met] = 0.0
 
     with torch.no_grad():
         for b_nr, val_batch in enumerate(val_loader, start=1):
@@ -702,18 +702,19 @@ def validate_one_epoch(
             pred_dom_cs.append(torch.argmax(val_prediction, dim=1).cpu())
             label_dom_cs.append(torch.argmax(val_label, dim=1).cpu())
 
-            if training_kwargs["metric_list"] is not None:
-                # evaluation metrics expect probability vectors, the model outputs logits
-                eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
+            if csd_eval_metrics:
+                # evaluation metrics expect probability vectors, the model outputs logits -> entmax15 (the output
+                # activation of the CSD model, as in inference_utils)
+                eval_metric_sums = apply_eval_metrics_mean_across_seq(
                     predicted_label=entmax15(val_prediction, dim=-1),
                     actual_label=val_label,
-                    eval_metrics_mean_across_seq=eval_metrics_per_batch,
-                    device=device,
+                    eval_metric_sums=eval_metric_sums,
                 )
 
     dom_cs_mcc = dominant_cs_mcc(torch.cat(pred_dom_cs), torch.cat(label_dom_cs), num_charges, one_based=False)
+    eval_metrics = eval_metric_means(eval_metric_sums) if eval_metric_sums is not None else {}
 
-    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
+    return val_loss_sum, eval_metrics, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
 
 
 def validate_one_epoch_dom_cs(

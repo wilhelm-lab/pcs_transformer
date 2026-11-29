@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-Went15CRPS
+#SBATCH --job-name=cm-Went15RPS
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -26,7 +26,7 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-Went15CRPS"
+MODELNAME="cm-Went15RPS"
 PROJECTNAME="rerun_models_for_publ"
 
 # create specific identifier for this run
@@ -69,7 +69,7 @@ data:
     batch_size: 2048
     encoding_scheme: 'naive-mods'   # otherwise all modifications are removed, but we want to keep stuff like ox or cam
     dataset_type: "pt"
-    dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence', 'dominant_cs']  # to be able to map tables back to each other
+    dataset_columns_to_keep: ['PXD_id', 'raw_file', 'modified_sequence', 'dominant_cs', 'number_diff_cs']  # to be able to map tables back to each other
 model:
     embedding_output_dim: 64
     num_heads: 4
@@ -98,7 +98,7 @@ optimizer:
     betas: [0.9, 0.98]
     eps: 1.0e-09
 loss:
-    loss_method: "crps_loss"  # this is optional, the 3 model flavours have pre-defined losses
+    loss_method: "rps_loss"  # this is optional, the 3 model flavours have pre-defined losses
     loss_params:
         reduction: "none"
         # the following params are only relevant for some tested losses
@@ -112,10 +112,6 @@ loss:
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100
-    metric_list: None  #[
-        #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
-        #"pcc",
-        #]   # or None
     # TODO make early stopper work for CSD!
     early_stopper:
         patience: 12   #(2 × (scheduler patience + 1))

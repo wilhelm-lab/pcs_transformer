@@ -13,13 +13,13 @@ from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
-    CRPS_RootCosineLoss,
-    CRPSLoss,
     EuclideanDistanceLoss,
     JSDivergenceLoss,
     KLMSELoss,
     KLRootCosineLoss,
     RootCosineDistance,
+    RPS_RootCosineLoss,
+    RPSLoss,
     SoftCrossEntropyLoss,
     Wasserstein_JSDivergenceLoss,
     WassersteinLoss,
@@ -40,9 +40,9 @@ available_losses = {
     "kl_root_cos_loss": KLRootCosineLoss,
     "wasserstein_loss": WassersteinLoss,
     "js_div_loss": JSDivergenceLoss,
-    "crps_loss": CRPSLoss,
+    "rps_loss": RPSLoss,
     "wasserstein_root_cosine_loss": WassersteinRootCosineLoss,
-    "crps_root_cosine_loss": CRPS_RootCosineLoss,
+    "rps_root_cosine_loss": RPS_RootCosineLoss,
     "wasserstein_js_div_loss": Wasserstein_JSDivergenceLoss,
     # add more (custom) losses here
 }
@@ -53,7 +53,7 @@ def initialize_loss_criterion(loss_name: str | None, loss_params: dict, model_fl
 
     Args:
         loss_name (str): key of available_losses; None: the default loss of the model flavour (dominant:
-            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: crps_loss w/ entmax normalization)
+            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: rps_loss w/ entmax normalization)
         loss_params (dict): parameters for the loss class, e.g. reduction & normalization
         model_flavour (str): flavour of the model (dominant, observed, relative)
 
@@ -75,7 +75,7 @@ def initialize_loss_criterion(loss_name: str | None, loss_params: dict, model_fl
     if model_flavour == "observed":
         default_loss = available_losses["binary_cross_entropy_loss"]
     elif model_flavour == "relative":
-        default_loss = available_losses["crps_loss"]
+        default_loss = available_losses["rps_loss"]
         if loss_name is None:
             loss_params = {"reduction": "none", "normalization": "entmax", **loss_params}
 

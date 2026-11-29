@@ -112,10 +112,6 @@ loss:
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100
-    metric_list: None  #[
-        #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
-        #"pcc",
-        #]   # or None
     # dominant CS: the early stopper & ReduceLROnPlateau monitor the MCC across the whole (untrimmed) validation set
     early_stopper:
         patience: 12   #(2 × (scheduler patience + 1))
