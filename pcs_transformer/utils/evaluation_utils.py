@@ -42,23 +42,6 @@ def _charges(v: torch.Tensor) -> torch.Tensor:
     return torch.arange(1, v.shape[-1] + 1, dtype=v.dtype, device=v.device)
 
 
-def euclidean_distance(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
-    """L2 distance ||pred - label||_2 per sequence, range [0, sqrt(2)]. Order of the CSs not considered.
-
-    Author: Ayla Schröder
-    """
-    return torch.linalg.vector_norm(pred - label, ord=2, dim=-1)
-
-
-def total_variation(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
-    """Total variation distance 0.5 * sum |pred - label| per sequence, range [0, 1]: the predicted mass on the wrong
-    CSs. Equals MAE * n_CS / 2, but in contrast to the MAE independent of the length of the CS vectors.
-
-    Author: Ayla Schröder
-    """
-    return 0.5 * torch.sum(torch.abs(pred - label), dim=-1)
-
-
 def hellinger_distance(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
     """Hellinger distance H = sqrt(1 - BC) per sequence, w/ the Bhattacharyya coefficient BC = sum sqrt(pred * label),
     range [0, 1]. Order of the CSs not considered; sensitive to missing / additional CSs (the square root boosts small
@@ -218,8 +201,6 @@ def cosine_similarity(pred: torch.Tensor, label: torch.Tensor) -> torch.Tensor:
 # the fixed set of sequence-wise CSD evaluation metrics: name -> function(pred, label)
 SEQ_METRIC_FUNCTIONS = {
     "wasserstein": wasserstein_1,
-    "euclid_dist": euclidean_distance,
-    "tv": total_variation,
     "hellinger": hellinger_distance,
     "delta_mean_cs": delta_mean_charge,
     "delta_cs_spread": delta_charge_spread,
