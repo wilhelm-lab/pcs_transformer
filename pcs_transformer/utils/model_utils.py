@@ -5,6 +5,7 @@ Author: Ayla Schröder
 """
 
 from pathlib import Path
+from typing import Iterable
 
 import numpy as np
 import torch
@@ -32,8 +33,10 @@ def load_model(
         config (dict, optional): already parsed config (via load_n_parse_config), to avoid
             re-reading & re-parsing the yaml file when the caller already has it. Defaults to None,
             in which case it's loaded from `model_dir / "config_updated.yaml"`.
-        checkpoint_filename (str, optional): filename of the model checkpoint inside model_dir.
-            Defaults to "trained_pcs_model_state_dict.pt".
+        checkpoint_filename (str, optional): filename of the model checkpoint inside model_dir, either
+            a plain state dict or a training checkpoint, e.g. "checkpoint_best_model.pt" (see
+            training_utils.save_checkpoint). Only load files you trust, training checkpoints need
+            weights_only=False (RNG states). Defaults to "trained_pcs_model_state_dict.pt".
         device (str | torch.device, optional): device to load the model onto. Defaults to "cpu".
 
     Returns:
@@ -48,8 +51,8 @@ def load_model(
 
     model = PrecursorChargeStateTransformerEncoder(**model_kwargs_from_config(config))
 
-    state_dict = torch.load(model_dir / checkpoint_filename, map_location=device)
-    model.load_state_dict(state_dict)
+    checkpoint = torch.load(model_dir / checkpoint_filename, map_location=device, weights_only=False)
+    model.load_state_dict(checkpoint.get("model_state", checkpoint))
     model.to(device)
     model.eval()
 
@@ -74,26 +77,35 @@ def get_categorical_embedding_weights(model: torch.nn.Module, feature_index: int
     return cat_meta_emb[feature_index].weight.detach().cpu().numpy()
 
 
-def compute_mean_categorical_embedding(model: torch.nn.Module, feature_index: int) -> np.ndarray:
+def compute_mean_categorical_embedding(
+    model: torch.nn.Module, feature_index: int, categories: Iterable[int] | None = None
+) -> np.ndarray:
     """Compute the mean embedding (across all learned categories) for one categorical metadata
     feature of a trained model.
 
     Useful e.g. to obtain a "mean RID embedding" that stands in for an unknown/absent raw file
     identity during PID calibration.
 
+    Row 0 is left out of the mean: category 0 is reserved as the unknown token, it doesn't occur in the
+    training data, so its weights are just the untrained random initialization. All other rows are
+    expected to be trained, i.e. the category IDs of the training data must be continuous from 1 on.
+
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder.
         feature_index (int): position of the metadata feature inside the model_features list used
-            during training (e.g. `dataset_kwargs["model_features"].index("raw_file_int_categ")`).
-            This must match the index convention used by
-            pcs_transformer.utils.inference_utils.model_inference (index 0 = PID-alone or
-            PID-then-RID, index 1 = RID-after-PID).
+            during training (e.g. `dataset_kwargs["model_features"].index("raw_file_int_categ")`), i.e. the index
+            of its embedding layer.
+        categories (Iterable[int], optional): only the mean of these categories (rows), e.g. the RIDs of 1
+            project for a project-specific mean RID embedding. Defaults to None: all learned categories (see
+            above).
 
     Returns:
         np.ndarray: mean embedding vector, shape (metadata_embedding_dim,).
 
     Author: Ayla Schröder
     """
-    # mean computed w/ torch (not numpy) to keep the exact float32 results of earlier versions
+    # mean computed w/ torch in float32 (not numpy): reproduces the float32 values of the published results
     weights = get_categorical_embedding_weights(model, feature_index)
-    return torch.from_numpy(weights).mean(dim=0).numpy()
+    if categories is not None:
+        return torch.from_numpy(weights[np.asarray(list(categories), dtype=np.int64)]).mean(dim=0).numpy()
+    return torch.from_numpy(weights[1:]).mean(dim=0).numpy()  # row 0: untrained unknown token

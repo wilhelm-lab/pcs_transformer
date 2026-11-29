@@ -10,11 +10,9 @@ import os
 os.environ["DLOMIX_BACKEND"] = "pytorch"
 
 import argparse
-import random
 import shutil
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import torch
 import torch.optim as optim
@@ -24,29 +22,32 @@ from tqdm.auto import tqdm
 
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
+    DEFAULT_SEED,
     EarlyStopper,
     get_data,
     initialize_loss_criterion,
     initialize_lr_scheduler,
+    initialize_lr_warmup,
     load_n_parse_config,
     model_summary_n_graph,
     save_checkpoint,
     save_known_pids,
+    save_known_rids,
+    set_seed,
     train_one_epoch,
     validate_one_epoch,
+    validate_one_epoch_dom_cs,
 )
 
 
 def train_val_pipeline(hyperparameters):
-    """wandb training & validation pipeline
+    """Training & validation of 1 model, tracked w/ wandb (adjusted from https://docs.wandb.ai/tutorials/pytorch).
 
-    taken (& adjusted) from https://docs.wandb.ai/tutorials/pytorch
+    Trains until early stopping or number_of_epochs, saves checkpoints, the best model state & its metrics to the
+    output dir of the config.
 
     Args:
-        hyperparameters (_type_): _description_
-
-    Returns:
-        _type_: _description_
+        hyperparameters (dict): parsed config (see load_n_parse_config()), also logged to wandb
 
     Author:
         Ayla Schröder
@@ -56,12 +57,22 @@ def train_val_pipeline(hyperparameters):
     with wandb.init(
         **hyperparameters["wandb"],
         config=hyperparameters,  # track all parameters
-    ):
+    ) as run:
         # access all hyperparameters through wandb.config, so logging matches execution!
         config = wandb.config
 
         # initialize charge dataset class and create example data
         data, tmp_input_data = get_data(config, device)
+
+        # alphabet learned by dlomix on train & val -> model vocabulary + config for later inference
+        if config.shared_of_data_n_model["alphabet"] is None:
+            hyperparameters["shared_of_data_n_model"]["alphabet"] = dict(data.extended_alphabet)
+            config.update(
+                {"shared_of_data_n_model": hyperparameters["shared_of_data_n_model"]},
+                allow_val_change=True,
+            )  # so wandb logs the real alphabet
+            with open(Path(config.general["output_dir"]) / "config_updated.yaml", "w") as f:
+                yaml.dump(hyperparameters, f)
 
         # initialize a transformer-encoder instance
         pcs_transformer_encoder = PrecursorChargeStateTransformerEncoder(
@@ -78,16 +89,20 @@ def train_val_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        if config.loss["loss_percentile_excl_from_mean"] is not None:
+        # loss trimming & multimodal weighting need the per-sample losses (reduction="none")
+        loss_params = dict(config.loss["loss_params"])
+        if config.loss["loss_percentile_excl_from_mean"] is not None or config.loss.get("multimodal_weighting", False):
+            if loss_params.get("reduction", "none") != "none":
+                print(f"loss_params: reduction={loss_params['reduction']!r} replaced by 'none' (trimming / weighting)")
+            loss_params["reduction"] = "none"
             print(
-                f"""Loss criterion for training & validation will be initialized with reduction='none' to ignore the
-                {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions in the
-                mean loss calculation per batch."""
+                f"""Loss criterion for training & validation is initialized with reduction='none' (loss trimming:
+                {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions excluded from the mean,
+                multimodal weighting: {config.loss.get("multimodal_weighting", False)})."""
             )
-        # TODO improve code: get the loss_params & add reduction="none" if not already in it
         criterion = initialize_loss_criterion(
             loss_name=config.loss["loss_method"] if "loss_method" in config.loss else None,
-            loss_params=config.loss["loss_params"],
+            loss_params=loss_params,
             model_flavour=config.model["model_flavour"],
         )
 
@@ -95,8 +110,13 @@ def train_val_pipeline(hyperparameters):
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
         # training & validation
-        scheduler = initialize_lr_scheduler(optimizer, config.training)
-        early_stopper = EarlyStopper(**config.training["early_stopper"])
+        # dominant CS: validation w/o trimming, the MCC across the whole validation set controls the early stopper &
+        # ReduceLROnPlateau (higher = better); other flavours: the untrimmed validation loss (lower = better)
+        dom_cs = config.model["model_flavour"] == "dominant"
+        monitored_metric, mode = ("dom_cs_mcc", "max") if dom_cs else ("val_loss_untrimmed", "min")
+        scheduler = initialize_lr_scheduler(optimizer, config.training, mode=mode)
+        warmup = initialize_lr_warmup(optimizer, config.training, steps_per_epoch=len(data.tensor_train_data))
+        early_stopper = EarlyStopper(**{**config.training["early_stopper"], "mode": mode})
         wandb.watch(pcs_transformer_encoder, log="all")
         train_step_count = 0
         eval_metrics_across_epochs = []
@@ -138,65 +158,69 @@ def train_val_pipeline(hyperparameters):
                 device=device,
                 train_step_count_start=train_step_count,
                 return_trimmed=return_trimmed,
+                warmup=warmup,
             )
             save_trimmed(trimmed_train, "train", epoch)
 
-            # Validate
-            (
-                val_loss_sum,
-                eval_metrics_per_batch,
-                trimmed_val,
-                dom_cs_mcc,
-            ) = validate_one_epoch(
-                model=pcs_transformer_encoder,
-                val_loader=data.tensor_val_data,
-                data_column_kwargs=config.shared_of_data_n_training,
-                criterion=criterion,
-                loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
-                # only relevant for the "relative" (CSD) model flavour; defaults to False
-                # (matching calc_loss()'s own default) so other flavours don't need to set it
-                multimodal_weighting=config.loss.get("multimodal_weighting", False),
-                training_kwargs=config.training,
-                device=device,
-                num_charges=config.model["num_charges"],
-                return_trimmed=return_trimmed,
-            )
-            save_trimmed(trimmed_val, "val", epoch)
-
-            # Aggregate metrics
             # per-batch sums -> per-epoch averages
-            train_loader_len = len(data.tensor_train_data)
-            val_loader_len = len(data.tensor_val_data)
-            eval_metrics_per_epoch = {
-                "train_loss": train_loss_sum / train_loader_len,
-                "val_loss": val_loss_sum / val_loader_len,
-            }
-            # other metrics were accumulated over validation batches
-            for key, val in eval_metrics_per_batch.items():
-                eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
-            # already a value across the whole validation set
-            eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
+            eval_metrics_per_epoch = {"train_loss": train_loss_sum / len(data.tensor_train_data)}
+
+            # Validate
+            if dom_cs:
+                # w/o trimming, every metric calculated once across the whole validation set
+                eval_metrics_per_epoch.update(
+                    validate_one_epoch_dom_cs(
+                        model=pcs_transformer_encoder,
+                        val_loader=data.tensor_val_data,
+                        data_column_kwargs=config.shared_of_data_n_training,
+                        criterion=criterion,
+                        device=device,
+                        num_charges=config.model["num_charges"],
+                    )
+                )
+            else:
+                (
+                    val_loss_sum,
+                    eval_metrics_per_batch,
+                    trimmed_val,
+                    dom_cs_mcc,
+                    val_loss_untrimmed_sum,
+                ) = validate_one_epoch(
+                    model=pcs_transformer_encoder,
+                    val_loader=data.tensor_val_data,
+                    data_column_kwargs=config.shared_of_data_n_training,
+                    criterion=criterion,
+                    loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
+                    # only relevant for the "relative" (CSD) model flavour; defaults to False
+                    # (matching calc_loss()'s own default) so other flavours don't need to set it
+                    multimodal_weighting=config.loss.get("multimodal_weighting", False),
+                    training_kwargs=config.training,
+                    device=device,
+                    num_charges=config.model["num_charges"],
+                    return_trimmed=return_trimmed,
+                )
+                save_trimmed(trimmed_val, "val", epoch)
+
+                # per-batch sums -> per-epoch averages
+                val_loader_len = len(data.tensor_val_data)
+                eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
+                eval_metrics_per_epoch["val_loss_untrimmed"] = val_loss_untrimmed_sum / val_loader_len
+                # other metrics were accumulated over validation batches
+                for key, val in eval_metrics_per_batch.items():
+                    eval_metrics_per_epoch[f"val_{key}"] = val / val_loader_len
+                # already a value across the whole validation set
+                eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
             eval_metrics_per_epoch["epoch"] = epoch
 
-            # Scheduler step for ReduceLROnPlateau
-            if config.training["lr_scheduler"] == "ReduceLROnPlateau":
-                scheduler.step(eval_metrics_per_epoch["val_loss"])
-                eval_metrics_per_epoch["current_lr"] = scheduler.optimizer.param_groups[0]["lr"]
+            # Scheduler step for ReduceLROnPlateau, after the warmup (CyclicLR is stepped per batch)
+            if config.training["lr_scheduler"] == "ReduceLROnPlateau" and (warmup is None or not warmup.active):
+                scheduler.step(eval_metrics_per_epoch[monitored_metric])
+            eval_metrics_per_epoch["current_lr"] = optimizer.param_groups[0]["lr"]
 
             wandb.log(eval_metrics_per_epoch)
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
-            if early_stopper.early_stop(
-                validation_loss=eval_metrics_per_epoch["val_loss"],
-                model=pcs_transformer_encoder,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                epoch=epoch,
-                path=Path(config.general["output_dir"]),
-            ):
-                break
-
-            # rolling checkpoint saving per epoch
+            # rolling checkpoint saving per epoch, before the early stopping check so the last epoch is saved, too
             save_checkpoint(
                 path=Path(config.general["output_dir"]) / "checkpoint.pt",
                 model=pcs_transformer_encoder,
@@ -204,6 +228,16 @@ def train_val_pipeline(hyperparameters):
                 scheduler=scheduler,
                 epoch=epoch,
             )
+
+            if early_stopper.early_stop(
+                validation_metric=eval_metrics_per_epoch[monitored_metric],
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+                path=Path(config.general["output_dir"]),
+            ):
+                break
 
         # restore best model if available
         best_model_state = early_stopper.best_model_state
@@ -223,9 +257,12 @@ def train_val_pipeline(hyperparameters):
             Path(config.general["output_dir"]) / "trained_pcs_model_state_dict.pt",
         )
 
+        # run.dir is the "files" subfolder of the local W&B run directory; only available before finishing the run
+        local_run_dir = Path(run.dir).parent
+        keep_local_run_dir = run.offline  # offline runs still need it for "wandb sync"
         wandb.finish()
-        if wandb.run is not None:
-            shutil.rmtree(wandb.run.dir)  # Delete the local W&B run directory
+        if not keep_local_run_dir:
+            shutil.rmtree(local_run_dir, ignore_errors=True)  # Delete the local W&B run directory
 
 
 if __name__ == "__main__":
@@ -236,14 +273,6 @@ if __name__ == "__main__":
     parser.add_argument("-c", "--config_path")
     args = parser.parse_args()
     config_path = args.config_path
-
-    # Ensure deterministic behavior of all components, that use random number generators
-    # (partially under the hood, e.g., weight initialization, random shuffling of data, stochastic optimizers)
-    torch.backends.cudnn.deterministic = True
-    random.seed(hash("setting random seeds") % 2**32 - 1)
-    np.random.seed(hash("improves reproducibility") % 2**32 - 1)
-    torch.manual_seed(hash("by removing stochasticity") % 2**32 - 1)
-    torch.cuda.manual_seed_all(hash("so runs are repeatable") % 2**32 - 1)
 
     # Device configuration
     print("GPU available:", torch.cuda.is_available())  # Should return True if CUDA is available
@@ -260,13 +289,18 @@ if __name__ == "__main__":
     # set global variable
     verbose = config["general"]["verbose"]
 
+    # same seed for every run, unless set in the config; written to config_updated.yaml
+    set_seed(config["training"].setdefault("seed", DEFAULT_SEED))
+
     # save updated version of config as a copy
     file = open(Path(config["general"]["output_dir"]) / "config_updated.yaml", "w")
     yaml.dump(config, file)
     file.close()
 
-    # save the projects (PIDs) known to the model, needed later for PID calibration of unseen data
+    # the projects (PIDs) known to the model, needed later for PID calibration of unseen data
     save_known_pids(config)
+    # the raw files (RIDs) known to the model, needed later for RID calibration of unseen data
+    save_known_rids(config)
 
     # actual model training & validation
     train_val_pipeline(hyperparameters=config)

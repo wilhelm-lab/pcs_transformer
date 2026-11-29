@@ -1,11 +1,34 @@
-from .calibration_utils import build_known_pid_map, load_known_pid_map, pid_calibration
+"""Config handling, training, loss & evaluation, model loading, PID/RID calibration & inference utilities."""
+
+from .calibration_utils import (
+    default_criterion,
+    load_known_pid_map,
+    load_known_rid_map,
+    metadata_candidate_table,
+    pid_calibration,
+    predict_metadata_candidates,
+    project_mean_rid_embeddings,
+    rid_calibration,
+    score_metadata_candidates,
+    select_best_candidate,
+    select_calibration_levels,
+    select_calibration_peptides,
+    split_off_too_long_peptides,
+)
 from .config_utils import (
     dataset_kwargs_from_config,
     load_n_parse_config,
+    max_residues_from_config,
     model_kwargs_from_config,
 )
 from .evaluation_utils import *
-from .inference_utils import model_inference, run_inference
+from .inference_utils import (
+    load_inference_dataset,
+    model_inference,
+    predict_dataset,
+    predict_parquet,
+    run_inference,
+)
 from .loss_utils import calc_loss, calc_mean_loss, initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding, get_categorical_embedding_weights, load_model
 from .training_utils import *
@@ -27,8 +50,14 @@ __all__ = [
     "save_checkpoint",
     "load_checkpoint",
     "initialize_lr_scheduler",
+    "initialize_lr_warmup",
+    "LinearWarmup",
+    "DEFAULT_SEED",
+    "set_seed",
+    "max_residues_from_config",
     "get_data",
     "validate_one_epoch",
+    "validate_one_epoch_dom_cs",
     "train_one_epoch",
     "load_n_parse_config",
     "model_kwargs_from_config",
@@ -36,9 +65,25 @@ __all__ = [
     "load_model",
     "compute_mean_categorical_embedding",
     "get_categorical_embedding_weights",
-    "build_known_pid_map",
     "pid_calibration",
+    "rid_calibration",
+    "predict_metadata_candidates",
+    "score_metadata_candidates",
+    "select_best_candidate",
+    "select_calibration_peptides",
+    "split_off_too_long_peptides",
+    "default_criterion",
+    "project_mean_rid_embeddings",
+    "load_known_rid_map",
+    "save_known_rids",
     "run_inference",
+    "predict_parquet",
+    "predict_dataset",
+    "load_inference_dataset",
+    "metadata_candidate_table",
+    "select_calibration_levels",
+    "dominant_cs_mcc",
+    "dominant_cs_mcc_of",
     "load_known_pid_map",
     "save_known_pids",
     "evaluate_predictions_per_group",

@@ -1,4 +1,5 @@
-from .positional_encoding import PositionalEncoding
-from .sinusoidal_feature_encoding import SinusoidalFeatureEncoding
+"""Custom torch layers of the model: positional encoding."""
 
-__all__ = ["PositionalEncoding", "SinusoidalFeatureEncoding"]
+from .positional_encoding import PositionalEncoding
+
+__all__ = ["PositionalEncoding"]

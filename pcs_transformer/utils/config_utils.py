@@ -1,4 +1,4 @@
-"""Utility functions for configuration handling, e.g. loading and parsing yaml config files, saving config files, etc.
+"""Configuration handling: loading & parsing yaml config files & building the model & dataset kwargs from them.
 
 Author: Ayla Schröder
 """
@@ -21,6 +21,19 @@ yaml.SafeLoader.add_constructor(
     "tag:yaml.org,2002:python/object/apply:pathlib.PosixPath",
     lambda loader, node: Path(*loader.construct_sequence(node)),
 )
+
+
+def max_residues_from_config(config: dict) -> int:
+    """Longest peptide (in residues, excl. terminus tokens) a model of this config can predict.
+
+    Args:
+        config (dict): config as returned by load_n_parse_config.
+    Returns:
+        int: maximum number of residues.
+
+    Author: Ayla Schröder
+    """
+    return config["shared_of_data_n_model"]["max_seq_len"]
 
 
 def load_n_parse_config(config_path: str) -> dict:
@@ -51,21 +64,10 @@ def load_n_parse_config(config_path: str) -> dict:
             "PID calibration and inference are not) - not usable yet."
         )
 
-    # this is added for later tracking & reconstruction purposes
-    if "script_path" not in config["general"]:
-        config["general"]["script_path"] = Path(__file__)
-
-    # backwards compatibility: configs from before the shared_of_data_n_training split
-    # kept sequence_column / label_column / model_features directly under "data" instead.
-    # .pop() (not copy) so "data" and "shared_of_data_n_training" never both define the same
-    # key - get_data() unpacks both of them into ChargeStateDataset(**config.data,
-    # **config.shared_of_data_n_training, ...), which would TypeError on a duplicate key.
-    if "shared_of_data_n_training" not in config:
-        config["shared_of_data_n_training"] = {
-            "sequence_column": config["data"].pop("sequence_column", None),
-            "label_column": config["data"].pop("label_column", None),
-            "model_features": config["data"].pop("model_features", None),
-        }
+    # trained configs (config_updated.yaml) may still log legacy_architecture: false; models trained w/ the legacy
+    # architecture (before the padding mask was introduced) are no longer supported
+    if config["model"].pop("legacy_architecture", False):
+        raise ValueError(f"{config_path}: models w/ legacy_architecture are no longer supported, retrain the model")
 
     # adjust & update / typecast config parameters
     if config["shared_of_data_n_training"]["model_features"] == "None":
@@ -80,7 +82,9 @@ def load_n_parse_config(config_path: str) -> dict:
         config["model"]["meta_integration_way"] = None
 
     vocab_param = config["shared_of_data_n_model"]["alphabet"]
-    if vocab_param == "PTMS_ALPHABET":
+    if vocab_param in (None, "None"):
+        config["shared_of_data_n_model"]["alphabet"] = None  # learned by dlomix from the data during training
+    elif vocab_param == "PTMS_ALPHABET":
         config["shared_of_data_n_model"]["alphabet"] = PTMS_ALPHABET  # the dlomix constant
     elif vocab_param == "ALPHABET_UNMOD":
         config["shared_of_data_n_model"]["alphabet"] = ALPHABET_UNMOD  # the dlomix constant
@@ -106,10 +110,11 @@ def load_n_parse_config(config_path: str) -> dict:
         ):
             config["loss"]["loss_params"]["normalization"] = None
 
-        if config["loss"]["loss_percentile_excl_from_mean"] == "None":
-            config["loss"]["loss_percentile_excl_from_mean"] = None
-        else:
-            config["loss"]["loss_percentile_excl_from_mean"] = float(config["loss"]["loss_percentile_excl_from_mean"])
+        # no trimming: key missing, null or "None"
+        trim_percentile = config["loss"].get("loss_percentile_excl_from_mean")
+        config["loss"]["loss_percentile_excl_from_mean"] = (
+            None if trim_percentile in (None, "None") else float(trim_percentile)
+        )
 
     return config
 

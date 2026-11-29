@@ -3,6 +3,10 @@
 Author: Ayla Schröder
 """
 
+import copy
+import inspect
+import json
+import os
 import random
 from pathlib import Path
 from typing import Iterable, Tuple, Union
@@ -11,6 +15,7 @@ import numpy as np
 import pandas as pd
 import torch
 import torch.optim as optim
+from dlomix.data import load_processed_dataset
 from dlomix.data.charge_state import ChargeStateDataset
 from entmax import entmax15
 from torchinfo import summary
@@ -18,9 +23,30 @@ from torchview import draw_graph
 
 from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
-    global_multiclass_classification_eval_metrices,
+    dominant_cs_mcc,
 )
-from .loss_utils import calc_mean_loss
+from .loss_utils import calc_loss, calc_mean_loss
+
+DEFAULT_SEED = 42
+
+
+def set_seed(seed: int) -> None:
+    """Seed all random number generators used during training (weight init., shuffling, dropout, ...).
+
+    Args:
+        seed (int): seed value, logged in config_updated.yaml
+
+    Author: Ayla Schröder
+    """
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    os.environ.setdefault("CUBLAS_WORKSPACE_CONFIG", ":4096:8")  # needed for deterministic CUBLAS operations
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)  # also seeds all GPUs
+    torch.backends.cudnn.deterministic = True
+    torch.backends.cudnn.benchmark = False
+    # seeding alone isn't enough on GPU: runs differed w/ torch 2.11; raises an error for ops w/o deterministic version
+    torch.use_deterministic_algorithms(True)
 
 
 def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
@@ -58,7 +84,9 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
     Returns:
         epoch: epoch to resume from
     """
-    ckpt = torch.load(path, map_location="cpu")
+    # weights_only=False, cause the checkpoint also contains the RNG states (see save_checkpoint)
+    # - only load files you trust
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
 
     model.load_state_dict(ckpt["model_state"])
     optimizer.load_state_dict(ckpt["optimizer_state"])
@@ -68,7 +96,8 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
 
     epoch = ckpt["epoch"]
     torch.set_rng_state(ckpt["torch_rng"])
-    torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
+    if torch.cuda.is_available() and ckpt["cuda_rng"]:
+        torch.cuda.set_rng_state_all(ckpt["cuda_rng"])
     np.random.set_state(ckpt["numpy_rng"])
     random.setstate(ckpt["python_rng"])
 
@@ -76,7 +105,7 @@ def load_checkpoint(path: Path, model, optimizer, scheduler):
 
 
 class EarlyStopper:
-    """Early stopping class to stop training if validation loss does not improve for a certain number of epochs
+    """Early stopping class to stop training if a validation metric does not improve for a certain number of epochs
 
     adjusted from https://stackoverflow.com/a/73704579
 
@@ -84,34 +113,54 @@ class EarlyStopper:
         Ayla Schröder
     """
 
-    def __init__(self, patience: int = 1, min_delta: float = 0):
+    def __init__(self, patience: int = 1, min_delta: float = 0, mode: str = "min"):
         """
         Args:
             patience (int): number of epochs with no improvement after which training will be stopped
-            min_delta (float): minimum change to be considered an improvement
+            min_delta (float): minimum relative improvement of the validation metric to count as improvement & reset
+                the patience, e.g. 0.01 = 1 %. Relative, cause the scale of the loss differs a lot between loss
+                functions.
+            mode (str): "min" if lower values are better (e.g. a loss), "max" if higher values are better (e.g. MCC)
         """
+        if mode not in ("min", "max"):
+            raise ValueError(f"mode must be 'min' or 'max', not {mode}")
         self.patience = patience
         self.min_delta = min_delta
+        self.mode = mode
 
         self.epochs_wo_improvement = 0
-        self.min_validation_loss = float("inf")
+        self.best_value = None
+        self.value_at_last_improvement = None
         self.best_model_state = None
 
-    def early_stop(self, validation_loss, model, optimizer, scheduler, epoch, path: Path) -> bool:
-        """Check if the validation loss has improved and update the model state accordingly
+    def _better(self, value: float, reference: float | None, min_delta: float = 0) -> bool:
+        """whether value is better than reference by at least the relative min_delta (always True w/o reference)"""
+        if reference is None:
+            return True
+        if self.mode == "min":
+            return value < reference - min_delta * abs(reference)
+        return value > reference + min_delta * abs(reference)
+
+    def early_stop(self, validation_metric, model, optimizer, scheduler, epoch, path: Path) -> bool:
+        """Check if the validation metric has improved and update the model state accordingly
+
+        The best model state is kept for any new best value. The patience is only reset, if the metric is at least
+        min_delta better than its value at the last reset, so a slow crawl still resets once its improvements add up to
+        min_delta.
 
         Args:
-            validation_loss (float): current validation loss
-            model (torch.nn.Module): model to be saved if validation loss improves
+            validation_metric (float): current value of the monitored validation metric
+            model (torch.nn.Module): model to be saved if the validation metric improves
 
         Returns:
             bool: True if training should be stopped, False otherwise
         """
 
-        if validation_loss < self.min_validation_loss:
-            self.min_validation_loss = validation_loss
-            self.epochs_wo_improvement = 0
-            self.best_model_state = model.state_dict()
+        if self._better(validation_metric, self.best_value):
+            self.best_value = validation_metric
+            # state_dict() only holds references to the live weights, a copy is needed to keep the current states w/o
+            # them being updated
+            self.best_model_state = copy.deepcopy(model.state_dict())
             # save best model state
             save_checkpoint(
                 path=path / "checkpoint_best_model.pt",
@@ -121,13 +170,13 @@ class EarlyStopper:
                 epoch=epoch,
             )
 
-        # val loss is increasing again (more than just fluctuation)
-        elif validation_loss > (self.min_validation_loss + self.min_delta):
-            self.epochs_wo_improvement += 1
-            if self.epochs_wo_improvement >= self.patience:
-                return True
+        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
+            self.value_at_last_improvement = validation_metric
+            self.epochs_wo_improvement = 0
+            return False
 
-        return False
+        self.epochs_wo_improvement += 1
+        return self.epochs_wo_improvement >= self.patience
 
 
 def metadata_tensor_collector(
@@ -144,9 +193,8 @@ def metadata_tensor_collector(
         device (torch.device): device to move the metadata vectors to
 
     Returns:
-        Iterable: collected scalar metadata tensors
-        Iterable: collected categorical metadata tensors
-        Iterable: the numbers of categories for each categorical metadata tensor
+        Iterable | None: collected scalar metadata tensors (None w/o scalar features)
+        Iterable | None: collected categorical metadata tensors (None w/o categorical features)
 
     Raises:
         ValueError: if a feature name is not found in the batch
@@ -188,7 +236,7 @@ def metadata_tensor_collector(
 
 
 def model_summary_n_graph(model: torch.nn.Module, tmp_input_data: Union[Iterable, torch.Tensor], OUTDIR: Path):
-    """tabular summary & model architecture graph
+    """Tabular model summary (torchinfo) & model architecture graph (torchview), saved to OUTDIR.
 
     Args:
         model (torch.nn.Module): model to be summarized
@@ -197,7 +245,6 @@ def model_summary_n_graph(model: torch.nn.Module, tmp_input_data: Union[Iterable
                 src: torch.Tensor,
                 list_of_scalar_meta_tensors: Iterable (of tensors) = None,
                 list_of_categorical_meta_tensors: Iterable (of tensors) = None,
-                meta_integration_way: str = "pre_transf_concat"
             ) in the metadata case, or a single tensor (src) if no metadata is used.
         OUTDIR (Path): output directory for the model architecture graph
 
@@ -249,13 +296,16 @@ available_lr_scheduler = {
 }
 
 
-def initialize_lr_scheduler(optimizer, training_kwargs):
-    """Initialize LR scheduler from config.
+def initialize_lr_scheduler(optimizer, training_kwargs, mode: str = "min"):
+    """Initialize the LR scheduler from config (training > lr_scheduler & lf_scheduler_params).
+
     Args:
-        optimizer (_type_): optimizer to be used with the scheduler
-        training_kwargs (_type_): training kwargs from config
+        optimizer (torch.optim.Optimizer): optimizer to be used with the scheduler
+        training_kwargs (dict): training section of the config
+        mode (str): only for ReduceLROnPlateau, "min" if lower values of the monitored metric are better (e.g. a
+            loss), "max" if higher values are better (e.g. MCC). Overrides a mode in the config.
     Returns:
-        _type_: initialized LR scheduler
+        torch.optim.lr_scheduler.LRScheduler | ReduceLROnPlateau: initialized LR scheduler
 
     Author:
         Ayla Schröder
@@ -264,28 +314,155 @@ def initialize_lr_scheduler(optimizer, training_kwargs):
     if lr_name not in available_lr_scheduler:
         raise NotImplementedError(f"{lr_name} not supported. Choose from: {', '.join(available_lr_scheduler.keys())}")
     scheduler_class = available_lr_scheduler[lr_name]
-    return scheduler_class(optimizer, **training_kwargs["lf_scheduler_params"])
+    params = dict(training_kwargs["lf_scheduler_params"])
+    if lr_name == "ReduceLROnPlateau":
+        params["mode"] = mode
+    return scheduler_class(optimizer, **params)
+
+
+class LinearWarmup:
+    """Linear increase of the learning rate per training batch, from start_factor * LR to the LR of the optimizer.
+
+    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state isn't part of the
+    checkpoints.
+
+    Author: Ayla Schröder
+    """
+
+    def __init__(self, optimizer, warmup_steps: int, start_factor: float = 0.01):
+        """
+        Args:
+            optimizer: optimizer, already at its target LR (so initialize the LR scheduler first)
+            warmup_steps (int): number of training batches until the target LR is reached
+            start_factor (float): fraction of the target LR to start from
+        """
+        self.optimizer = optimizer
+        self.warmup_steps = warmup_steps
+        self.start_factor = start_factor
+        self.target_lrs = [group["lr"] for group in optimizer.param_groups]
+        self.steps_done = 0
+        self._set_lr()
+
+    @property
+    def active(self) -> bool:
+        """whether the warmup is still running"""
+        return self.steps_done < self.warmup_steps
+
+    def _set_lr(self):
+        """set the LR of every param group to its warmup fraction of the target LR"""
+        factor = self.start_factor + (1 - self.start_factor) * self.steps_done / self.warmup_steps
+        for group, target_lr in zip(self.optimizer.param_groups, self.target_lrs):
+            group["lr"] = factor * target_lr
+
+    def step(self):
+        """after every training batch: increase the LR"""
+        self.steps_done += 1
+        self._set_lr()
+
+
+def initialize_lr_warmup(optimizer, training_kwargs, steps_per_epoch: int) -> LinearWarmup | None:
+    """Initialize the LR warmup from config (optional: training > warmup with the keys epochs & start_factor).
+
+    Args:
+        optimizer: optimizer to be used with the warmup, LR scheduler already initialized
+        training_kwargs: training kwargs from config
+        steps_per_epoch (int): number of training batches per epoch
+    Returns:
+        LinearWarmup | None: None, if there is no warmup in the config
+
+    Author: Ayla Schröder
+    """
+    warmup_kwargs = training_kwargs.get("warmup")
+    if not warmup_kwargs or not warmup_kwargs.get("epochs"):
+        return None
+    return LinearWarmup(
+        optimizer,
+        warmup_steps=round(warmup_kwargs["epochs"] * steps_per_epoch),
+        start_factor=warmup_kwargs.get("start_factor", 0.01),
+    )
+
+
+# ChargeStateDataset arguments that determine the processed data; a cached dataset is only reused if they all match
+_PROCESSING_KEYS = (
+    "data_source",
+    "val_data_source",
+    "test_data_source",
+    "data_format",
+    "sequence_column",
+    "label_column",
+    "model_features",
+    "dataset_columns_to_keep",
+    "max_seq_len",
+    "encoding_scheme",
+    "with_termini",
+)
+
+
+def _load_or_build_dataset(dataset_kwargs: dict, cache_dir: str | None) -> ChargeStateDataset:
+    """Reuse a processed ChargeStateDataset from cache_dir if its settings match, else process the data & save it there.
+
+    A cache with different processing settings is replaced. batch_size & shuffle are not part of the processed data,
+    they are always taken from dataset_kwargs. An alphabet of None (learned by dlomix) matches any cached alphabet.
+
+    Args:
+        dataset_kwargs (dict): all arguments for ChargeStateDataset.
+        cache_dir (str | None): directory for the processed dataset; None disables caching.
+    Returns:
+        ChargeStateDataset: the dataset.
+
+    Author: Ayla Schröder
+    """
+    if cache_dir is None:
+        return ChargeStateDataset(**dataset_kwargs)
+
+    # settings missing in the config (e.g. with_termini) are compared by their ChargeStateDataset default, as saved
+    defaults = {
+        name: param.default
+        for name, param in inspect.signature(ChargeStateDataset.__init__).parameters.items()
+        if param.default is not inspect.Parameter.empty
+    }
+
+    def _normalized(kwargs: dict) -> str:
+        """the processing settings of dataset kwargs (w/ ChargeStateDataset defaults) as comparable string"""
+        label = kwargs.get("label_column")
+        kwargs = {**defaults, **kwargs, "label_column": [label] if isinstance(label, str) else label}
+        return json.dumps({k: kwargs.get(k) for k in _PROCESSING_KEYS}, sort_keys=True, default=str)
+
+    if Path(cache_dir).exists():
+        data = load_processed_dataset(cache_dir)
+        saved = vars(data._config)
+        alphabet_matches = dataset_kwargs.get("alphabet") is None or dataset_kwargs["alphabet"] == saved.get("alphabet")
+        if _normalized(dataset_kwargs) == _normalized(saved) and alphabet_matches:
+            print(f"Reusing processed dataset from {cache_dir}")
+            data.batch_size = dataset_kwargs["batch_size"]
+            data.shuffle = dataset_kwargs.get("shuffle", False)
+            return data
+        print(f"Processed dataset in {cache_dir} was made with other settings, processing again")
+
+    data = ChargeStateDataset(**dataset_kwargs)
+    data.save_to_disk(cache_dir, overwrite=True)
+    return data
 
 
 def get_data(config, device):
-    """Initialize dataset class and create example data for model summary & graph
-
-    data contains torch dataloaders for train, val (& test) - incl. metadata, ChargeStateDataset can't handle Paths
+    """Initialize the dataset (train, val & optional test dataloaders incl. metadata; reused from the processed
+    dataset cache, if its settings match) & example input data for the model summary & graph.
 
     Args:
-        config (_type_): wandb config
-        device (_type_): device to be used
+        config: wandb config (paths as str, ChargeStateDataset can't handle Paths)
+        device (torch.device): device of the example input data
     Returns:
-        _type_: dataset class instance, example input data for model summary & graph
+        tuple: ChargeStateDataset, example input data (src or [src, scalar metadata, categorical metadata])
 
     Author:
         Ayla Schröder
     """
-    data = ChargeStateDataset(
+    dataset_kwargs = {
         **config.data,
         **config.shared_of_data_n_training,
         **config.shared_of_data_n_model,
-    )
+    }
+    data = _load_or_build_dataset(dataset_kwargs, config.general.get("processed_dataset_dir"))
 
     # create example data
     # Size of each input data dimension (via input_size), or example input (via input_data)
@@ -356,21 +533,28 @@ def train_one_epoch(
     device,
     train_step_count_start=0,
     return_trimmed=False,
+    warmup=None,
 ):
     """Train the model for one epoch
+
     Args:
-        model (_type_): model to be trained
-        train_loader (_type_): training data loader
-        data_column_kwargs (_type_): data column kwargs from config
-        optimizer (_type_): optimizer to be used
-        criterion (_type_): loss criterion to be used
-        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
-        scheduler (_type_): learning rate scheduler
-        training_kwargs (_type_): training kwargs from config
-        device (_type_): device to be used
+        model (torch.nn.Module): model to be trained
+        train_loader: training data loader
+        data_column_kwargs (dict): data column kwargs from config (sequence, label & metadata columns)
+        optimizer (torch.optim.Optimizer): optimizer to be used
+        criterion (torch.nn.Module): loss criterion to be used
+        loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
+            calculation (loss trimming)
+        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        scheduler: learning rate scheduler (stepped per batch, except ReduceLROnPlateau)
+        training_kwargs (dict): training section of the config
+        device (torch.device): device to be used
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
+        return_trimmed (bool, optional): whether to return the trimmed samples. Defaults to False.
+        warmup (LinearWarmup, optional): LR warmup, the LR scheduler isn't stepped while it's active. Defaults to None.
     Returns:
-        _type_: sum of training losses for the epoch, updated training step count
+        float: sum of training losses for the epoch
+        int: updated training step count
         trimmed : dict | None
             Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
             prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
@@ -412,6 +596,12 @@ def train_one_epoch(
         train_loss.backward()
         optimizer.step()
 
+        # per batch LR updates
+        if warmup is not None and warmup.active:
+            warmup.step()
+        elif training_kwargs["lr_scheduler"] == "CyclicLR":
+            scheduler.step()
+
         train_step_count += len(train_seq)
         train_loss_sum += train_loss.item()
 
@@ -430,19 +620,23 @@ def validate_one_epoch(
     num_charges: int,
     return_trimmed: bool = False,
 ):
-    """Validate the model for one epoch
+    """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
+
     Args:
-        model (_type_): model to be validated
-        val_loader (_type_): validation data loader
-        data_column_kwargs (_type_): data column kwargs from config
-        criterion (_type_): loss criterion to be used
-        loss_percentile_excl_from_mean (_type_): percentile of worst predictions to exclude from mean loss calculation
-        training_kwargs (_type_): training kwargs from config
-        device (_type_): device to be used
+        model (torch.nn.Module): model to be validated
+        val_loader: validation data loader
+        data_column_kwargs (dict): data column kwargs from config
+        criterion (torch.nn.Module): loss criterion to be used
+        loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
+            calculation (loss trimming)
+        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        training_kwargs (dict): training section of the config (metric_list: the evaluation metrics)
+        device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
         return_trimmed (bool): whether to return trimmed samples
     Returns:
-        _type_: sum of validation losses for the epoch, evaluation metrics per batch
+        float: sum of validation losses for the epoch
+        dict: evaluation metrics, summed batch means
         trimmed : dict | None
             Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
             prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
@@ -450,12 +644,15 @@ def validate_one_epoch(
         dom_cs_mcc : float
             MCC of the dominant CS (argmax of label vs. argmax of prediction) across the whole
             validation set (no trimming, no weighting).
+        val_loss_untrimmed_sum : float
+            sum of validation losses without trimming, same as the first return value if there is no trimming
 
     Author:
         Ayla Schröder
     """
     model.eval()
     val_loss_sum = 0.0
+    val_loss_untrimmed_sum = 0.0
     eval_metrics_per_batch = {}
     trimmed_batches = []
     pred_dom_cs, label_dom_cs = [], []
@@ -488,6 +685,17 @@ def validate_one_epoch(
             )
             val_loss_sum += val_loss.item()
 
+            if loss_percentile_excl_from_mean is None:
+                val_loss_untrimmed_sum += val_loss.item()
+            else:
+                val_loss_untrimmed, _ = calc_mean_loss(
+                    prediction=val_prediction,
+                    label=val_label,
+                    criterion=criterion,
+                    multimodal_weighting=multimodal_weighting,
+                )
+                val_loss_untrimmed_sum += val_loss_untrimmed.item()
+
             trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
             # 0-based dominant CS for the MCC over the whole validation set
@@ -503,15 +711,74 @@ def validate_one_epoch(
                     device=device,
                 )
 
-    dom_cs_mcc = global_multiclass_classification_eval_metrices(
-        outpath=None,
-        predicted_label=torch.cat(pred_dom_cs),
-        actual_label=torch.cat(label_dom_cs),
-        global_eval_metrics={"mcc": 0.0},
-        nr_of_charge_states=num_charges,
-    )["mcc"].item()
+    dom_cs_mcc = dominant_cs_mcc(torch.cat(pred_dom_cs), torch.cat(label_dom_cs), num_charges, one_based=False)
 
-    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc
+    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
+
+
+def validate_one_epoch_dom_cs(
+    model,
+    val_loader,
+    data_column_kwargs,
+    criterion,
+    device,
+    num_charges: int,
+) -> dict:
+    """Validate a dominant CS model for one epoch, w/o any loss trimming.
+
+    The predictions of all batches are collected first & every metric is calculated once across the whole validation
+    set. Thus the metrics don't depend on how the validation data is split into batches (dlomix never shuffles it, so
+    its batches can be very unequal, e.g. 1 project each).
+
+    Args:
+        model (torch.nn.Module): model to be validated
+        val_loader: validation data loader
+        data_column_kwargs: data column kwargs from config
+        criterion (torch.nn.Module): loss criterion of the training (trimming is not applied here)
+        device: device to be used
+        num_charges (int): number of charge states (classes) of the model
+    Returns:
+        dict: across the whole validation set
+            val_loss: mean loss
+            dom_cs_mcc: multiclass MCC of the dominant CS
+            dom_cs_error: mean error of the dominant CS, predicted - actual (> 0: CS predicted too high)
+            dom_cs_abs_error: mean absolute error of the dominant CS
+
+    Author:
+        Ayla Schröder
+    """
+    model.eval()
+    predictions, labels = [], []
+
+    with torch.no_grad():
+        for val_batch in val_loader:
+            val_seq = val_batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
+            scalar_meta, cat_meta = metadata_tensor_collector(val_batch, data_column_kwargs["model_features"], device)
+
+            predictions.append(
+                model(
+                    src=val_seq,
+                    list_of_scalar_meta_tensors=scalar_meta,
+                    list_of_categorical_meta_tensors=cat_meta,
+                )
+            )
+            labels.append(val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32))
+
+        prediction = torch.cat(predictions)
+        label = torch.cat(labels)
+        # per-sample losses if the criterion has reduction="none" (needed for trimming during training), else the mean
+        val_loss = calc_loss(prediction, label, criterion).mean().item()
+
+    pred_dom_cs = torch.argmax(prediction, dim=1).cpu()
+    label_dom_cs = torch.argmax(label, dim=1).cpu()
+    dom_cs_error = (pred_dom_cs - label_dom_cs).float()
+
+    return {
+        "val_loss": val_loss,
+        "dom_cs_mcc": dominant_cs_mcc(pred_dom_cs, label_dom_cs, num_charges, one_based=False),
+        "dom_cs_error": dom_cs_error.mean().item(),
+        "dom_cs_abs_error": dom_cs_error.abs().mean().item(),
+    }
 
 
 def save_known_pids(config: dict) -> None:
@@ -543,3 +810,35 @@ def save_known_pids(config: dict) -> None:
 
     known = known.drop_duplicates().sort_values("PXD_id_int_categ")
     known.to_csv(Path(config["general"]["output_dir"]) / "known_pids.csv", index=False)
+
+
+def save_known_rids(config: dict) -> None:
+    """Save the raw files (RIDs) the model is trained on, w/ their project, as `known_rids.csv` in the output dir as
+    defined in the config.
+
+    Needed later for the RID calibration of unseen datasets (see calibration_utils.load_known_rid_map()).
+    Reads only the columns PXD_id, PXD_id_int_categ, raw_file & raw_file_int_categ from the training data. Skipped,
+    if the model doesn't use RID as metadata.
+
+    Args:
+        config (dict): parsed config (see load_n_parse_config()).
+
+    Author:
+        Ayla Schröder
+    """
+    if "raw_file_int_categ" not in (config["shared_of_data_n_training"]["model_features"] or []):
+        print("RID is not a model feature - known_rids.csv not written")
+        return
+
+    columns = ["PXD_id", "PXD_id_int_categ", "raw_file", "raw_file_int_categ"]
+    data_source = config["data"]["data_source"]
+    if config["data"]["data_format"] == "parquet":
+        known = pd.read_parquet(data_source, columns=columns)
+    elif config["data"]["data_format"] == "csv":
+        known = pd.read_csv(data_source, usecols=columns)
+    else:
+        print(f"data_format {config['data']['data_format']} not supported - known_rids.csv not written")
+        return
+
+    known = known.drop_duplicates().sort_values("raw_file_int_categ")
+    known.to_csv(Path(config["general"]["output_dir"]) / "known_rids.csv", index=False)
