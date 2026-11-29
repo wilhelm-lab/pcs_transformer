@@ -107,7 +107,7 @@ loss:
         #masking: False
         #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
-    return_trimmed: True   # saves the trimmed training samples per epoch
+    return_trimmed: False   # saves the trimmed training samples per epoch
     multimodal_weighting: True   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
@@ -116,7 +116,7 @@ training:
         #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
         #"pcc",
         #]   # or None
-    # early stopper params need to be adjusted based on loss, batch_size & learning_rate job array observations
+    # TODO make early stopper work for CSD!
     early_stopper:
         patience: 12   #(2 × (scheduler patience + 1))
         min_delta: 0.001   # relative: the validation MCC must rise by >= 0.1 % (~0.0009 at MCC 0.89) to reset the patience; the best model state is kept regardless

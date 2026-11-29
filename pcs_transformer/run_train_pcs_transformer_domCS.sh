@@ -107,7 +107,7 @@ loss:
         #masking: False
         #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
-    return_trimmed: True   # saves the trimmed training samples per epoch
+    return_trimmed: False   # saves the trimmed training samples per epoch
     multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
