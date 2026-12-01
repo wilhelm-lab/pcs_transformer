@@ -14,8 +14,6 @@ Entmax15FenchelYoungLoss).
 Author: Ayla Schröder
 """
 
-import warnings
-
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -109,8 +107,8 @@ class EuclideanDistanceLoss(nn.Module):
 
 class _ElementwiseCSLoss(nn.Module):
     """
-    Base of AdjustedMSELoss & AdjustedMAELoss: an elementwise error per CS, averaged per sequence (optionally only over
-    the CSs w/ a non-zero value in prediction or label), then reduced across the sequences.
+    Base of AdjustedMSELoss & AdjustedMAELoss: an elementwise error per CS, averaged per sequence (over all CSs), then
+    reduced across the sequences.
 
     Args:
         reduction (str): "none" (1 value per sequence), "mean" or "sum" across the sequences.
@@ -119,20 +117,15 @@ class _ElementwiseCSLoss(nn.Module):
         scale_factor (float, optional): Factor by which to scale the prediction & label. The loss scales w/
             scale_factor^p (p = 2 for MSE, 1 for MAE); with Adam this has (almost) no effect on the training, as Adam
             normalizes the gradient magnitude - it only changes the loss values. Defaults to 1.
-        masking (bool, optional): if True, the per-sequence mean only runs over the CSs w/ a non-zero value in the
-            prediction or the label. Without effect for softmax (never exactly 0). Defaults to False.
 
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, normalization, scale_factor=1, masking=False):
+    def __init__(self, reduction, normalization, scale_factor=1):
         """Args: see the class docstring."""
         super().__init__()
         self.scale_factor = scale_factor
-        self.masking = masking
-        if masking and normalization == "softmax":
-            warnings.warn("masking has no effect w/ softmax normalization: softmax outputs are never exactly 0")
 
         # normalization to have both tensors in probability space
         self.norm_fn = assign_normalization_fn(normalization)
@@ -160,20 +153,14 @@ class _ElementwiseCSLoss(nn.Module):
         y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
-        error = self.elementwise_error(y_pred, y_true)
-        if self.masking:
-            mask = (y_pred != 0) | (y_true != 0)  # False where both are zero (the error is 0 there anyway)
-            loss_per_seq = error.sum(dim=-1) / mask.sum(dim=-1).clamp_min(1)
-        else:
-            loss_per_seq = error.mean(dim=-1)
-
+        loss_per_seq = self.elementwise_error(y_pred, y_true).mean(dim=-1)
         return _reduce(loss_per_seq, self.reduction)
 
 
 class AdjustedMSELoss(_ElementwiseCSLoss):
     """
     Mean Squared Error (MSE) Loss per sequence (mean over the CSs; = Brier score / number of CSs), w/ optional upscaling
-    & masking. Args: see _ElementwiseCSLoss.
+    Args: see _ElementwiseCSLoss.
 
     Author:
         Ayla Schröder
@@ -187,7 +174,7 @@ class AdjustedMSELoss(_ElementwiseCSLoss):
 class AdjustedMAELoss(_ElementwiseCSLoss):
     """
     Mean Absolute Error (MAE) Loss per sequence (mean over the CSs; = total variation distance * 2 / number of CSs),
-    w/ optional upscaling & masking. Args: see _ElementwiseCSLoss.
+    w/ optional upscaling. Args: see _ElementwiseCSLoss.
 
     Author:
         Ayla Schröder

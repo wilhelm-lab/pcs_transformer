@@ -106,7 +106,6 @@ loss:
         reduction: "none"
         # the following params are only relevant for some tested losses
         #scale_factor: 100
-        #masking: False
         #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
     return_trimmed: False   # saves the trimmed training samples per epoch
