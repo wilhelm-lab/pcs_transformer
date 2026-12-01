@@ -10,6 +10,7 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=30GB
 #SBATCH --partition=shared-gpu
+#SBATCH --exclude=compms-gpu-1.exbio.wzw.tum.de  # has 1/3 broken GPU card, but can't exclude just that card...
 #SBATCH --gres=gpu:1
 #SBATCH --qos=limitgpus
 
