@@ -54,10 +54,11 @@ general:
     config_path: $CONFIG_PATH
     model_name: $MODELNAME
     # optional: processed (encoded) dataset is saved here & reused by later runs with identical data settings
-    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/CSD_combi40_PIDRID_len40
+    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/CSD_combi40_PID_len40
+    #processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/CSD_combi40_PIDRID_len40   # PID & RID
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
-    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Try out different loss functions."
+    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID as metadata (RID adds little, Fig3; PID & RID: see the commented settings). Combi of 40 biggest projects (of 46). Try out different loss functions."
     entity: "csd_pred"
     name: $SPEC_ID
 data:
@@ -80,7 +81,7 @@ model:
     model_flavour: "relative"       # "relative", "dominant", "observed"
     output_normalization: "entmax15"   # logits -> probabilities ("entmax15" or "softmax"), used by loss, validation, inference & calibration
     scalar_meta_features_count: 0    # 0 or 4; if not 0, their names (containing "_scaled") must be in model_feature
-    categorical_meta_feat_nr_cat: [41, 1309]    # [41], [1309], [8, 8, 12] or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
+    categorical_meta_feat_nr_cat: [41]    # PID only; [41, 1309] for PID & RID; [8, 8, 12] for categorical exp. features or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
     metadata_embedding_dim: 6
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:
@@ -92,7 +93,8 @@ shared_of_data_n_training:
     model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
         #"flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
         #'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
-        "PXD_id_int_categ", "raw_file_int_categ",
+        "PXD_id_int_categ",   # PID only
+        #"PXD_id_int_categ", "raw_file_int_categ",   # PID & RID
     ]
 optimizer:
     lr: 0.001
