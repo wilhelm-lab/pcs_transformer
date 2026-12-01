@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 
-from ..output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
+from ..model.output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
 
 # config_updated.yaml (dumped via yaml.dump() after a training run) round-trips a few Python
 # objects - e.g. optimizer.betas as a tuple, general.script_path as a pathlib.Path - using
@@ -116,7 +116,7 @@ def load_n_parse_config(config_path: str) -> dict:
 
 def resolve_output_normalization(config: dict) -> None:
     """Set model > output_normalization (in place), the ONE normalization logits -> probabilities used by loss,
-    validation, inference & calibration (see output_normalization.py), & remove loss > loss_params > normalization.
+    validation, inference & calibration (see model/output_normalization.py) & remove loss > loss_params > normalization.
 
     relative flavour: model > output_normalization if set; older configs only have loss_params > normalization
     ("entmax" = entmax15) or a loss tied to 1 normalization (loss_utils.FIXED_NORMALIZATION_LOSSES), else entmax15

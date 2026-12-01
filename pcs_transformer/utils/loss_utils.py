@@ -9,7 +9,7 @@ from typing import Tuple
 import torch
 import torch.nn as nn
 
-from ..output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
+from ..model.output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
 from .custom_losses import (
     AdjustedMAELoss,
     AdjustedMSELoss,

@@ -21,7 +21,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from entmax import entmax15
 
-from ..output_normalization import output_normalization_fn
+from ..model.output_normalization import output_normalization_fn
 
 
 def assign_normalization_fn(normalization):
@@ -29,8 +29,8 @@ def assign_normalization_fn(normalization):
 
     Args:
         normalization (str or None): Normalization method: "softmax", "entmax15" ("entmax" for older configs) or None
-            (no normalization, see the module docstring). See output_normalization.py, also for the missing gradient
-            of entmax15 for CSs predicted as 0.
+            (no normalization, see the module docstring). See model/output_normalization.py,
+            also for the missing gradient of entmax15 for CSs predicted as 0.
 
     Returns:
         function or None: Corresponding normalization function or None if no normalization is specified.
@@ -704,7 +704,7 @@ class Entmax15FenchelYoungLoss(nn.Module):
 
     Gets the logits z.
     Non-negative, 0 if p = q. Unlike losses applied on the entmax15 probabilities (W1, RPS, MSE, ...),
-    it also gives a gradient to CSs the model predicts as 0 & to one-hot predictions (see output_normalization.py).
+    it also gives a gradient to CSs the model predicts as 0 & to one-hot predictions (see model/output_normalization.py)
     Like the soft cross entropy, the minimizer of its expected value is the mean label (Bregman-type loss). For one-hot
     labels identical to entmax.entmax15_loss. Only usable w/ the output normalization entmax15.
 

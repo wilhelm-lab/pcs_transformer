@@ -11,7 +11,7 @@ import torch
 import torch.nn as nn
 
 from ..layers.positional_encoding import PositionalEncoding
-from ..output_normalization import (
+from .output_normalization import (
     DEFAULT_CSD_OUTPUT_NORMALIZATION,
     canonical_output_normalization,
     output_normalization_fn,

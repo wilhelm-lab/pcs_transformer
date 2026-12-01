@@ -92,7 +92,7 @@ examples are the SLURM scripts, which write the config & start the training:
 
 The model always returns logits. For CSD models, `model > output_normalization` (`entmax15` (default) or `softmax`)
 is the one normalization logits -> probabilities used by the loss, the validation metrics, inference & calibration
-(`output_normalization.py`). Dominant CS models: the MCC on the validation set, CSD models: the loss-independent score
+(`model/output_normalization.py`). Dominant CS models: the MCC on the validation set, CSD models: the loss-independent score
 `val_rps_macro` = 1/2 · (RPS on single-CS + RPS on multi-CS peptides) controls early stopping & ReduceLROnPlateau.
 
 Each run writes to its output dir: the parsed config incl. runtime parameters (`config_updated.yaml`, e.g. the learned
@@ -129,9 +129,8 @@ pcs_transformer/
 ├── train_pcs_transformer.py         # training & validation (entry point)
 ├── run_train_pcs_transformer_*.sh   # SLURM scripts incl. example configs
 ├── inference_unseen_data.ipynb      # inference w/ PID / RID calibration
-├── model/                           # PrecursorChargeStateTransformerEncoder
+├── model/                           # PrecursorChargeStateTransformerEncoder & its output normalization (logits -> probabilities)
 ├── layers/                          # positional encoding
-├── output_normalization.py          # logits -> probabilities (softmax / entmax15), shared by loss, validation & inference
 ├── resources/                       # known PID / RID mappings of the training data (combi40)
 └── utils/                           # config, training, losses, evaluation, calibration, inference & model loading
 ```
