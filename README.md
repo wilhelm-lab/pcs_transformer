@@ -8,6 +8,7 @@ generalize across experimental heterogeneity.
 - [Overview](#overview)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Tests](#tests)
 - [Repository structure](#repository-structure)
 - [Related repositories](#related-repositories)
 - [Author & lab](#author--lab)
@@ -55,7 +56,7 @@ conda activate pcs_transformer
 # optional: PyTorch build matching your CUDA version, see https://pytorch.org/get-started/locally/
 pip install torch --index-url https://download.pytorch.org/whl/cu126
 
-pip install -e .            # add ".[dev]" for ruff & pre-commit
+pip install -e .            # add ".[dev]" for pytest, ruff & pre-commit
 ```
 
 To reproduce the exact environment used for the publication (Python 3.12, CUDA 12.6), install the pinned versions
@@ -122,6 +123,16 @@ eval_per_seq, eval_per_group = evaluate_predictions_per_group(
 
 A full example is given in `pcs_transformer/inference_unseen_data.ipynb`.
 
+## Tests
+
+```bash
+pytest tests
+```
+
+Losses, output normalization & config resolution, evaluation metrics, validation. `tests/test_trained_models.py` checks
+that the trained models of the publication still load & run; it is skipped where their folder isn't available (outside
+the cluster).
+
 ## Repository structure
 
 ```
@@ -133,6 +144,7 @@ pcs_transformer/
 ├── layers/                          # positional encoding
 ├── resources/                       # known PID / RID mappings of the training data (combi40)
 └── utils/                           # config, training, losses, evaluation, calibration, inference & model loading
+tests/                               # pytest tests
 ```
 
 ## Related repositories
