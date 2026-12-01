@@ -226,6 +226,86 @@ def number_diff_cs_of(label: torch.Tensor) -> torch.Tensor:
     return (label > 0).sum(dim=-1)
 
 
+def _r2_and_pearson(observed: torch.Tensor, predicted: torch.Tensor, tol: float = 1e-9) -> tuple[float, float]:
+    """R2 = 1 - SS(observed - predicted) / SS(observed) (observed: deviations w/ mean 0 per peptide, so no centering)
+    & the Pearson correlation; NaN if undefined (no rows, no variation). Deviations below tol count as 0 variation, as
+    float rounding (~1e-16) of constant predictions would otherwise give a spurious correlation."""
+    if observed.numel() == 0:
+        return float("nan"), float("nan")
+    ss_obs = (observed**2).sum()
+    r2 = (1 - ((observed - predicted) ** 2).sum() / ss_obs).item() if ss_obs > 0 else float("nan")
+    if observed.abs().max() < tol or predicted.abs().max() < tol:
+        return r2, float("nan")
+    o, p = observed - observed.mean(), predicted - predicted.mean()
+    pearson = ((o * p).sum() / torch.sqrt((o**2).sum() * (p**2).sum())).item()
+    return r2, pearson
+
+
+def within_peptide_agreement(
+    pred: torch.Tensor,
+    label: torch.Tensor,
+    peptide_ids,
+    min_obs: int = 2,
+) -> dict:
+    """Does the model predict the differences between the observations of the SAME peptide (e.g. its raw files, w/ their
+    PID / RID) in the right direction & size? Unlike the sequence-wise metrics, which are dominated by the differences
+    between peptides.
+
+    Per observation, the deviation of the mean CS (sum_z z * q_z) from the peptide's own average over its observations
+    (peptides w/ >= min_obs observations), for label & prediction; then, pooled over all these observations:
+        R2       1 - SS(d_label - d_pred) / SS(d_label): share of the within-peptide variation explained; 1 = perfect,
+                 0 = no better than predicting the same CSD in all observations (e.g. sequence-only models), < 0 worse
+        Pearson  correlation of d_pred & d_label: right direction regardless of the size; NaN if the prediction
+                 doesn't vary within peptides (sequence-only models)
+    Also only over the observations w/ a single- / multi-CS label (deviations still relative to the average over all
+    observations of the peptide).
+
+    IMPORTANT: pred & label must be probability vectors (no normalization applied here).
+
+    Args:
+        pred (torch.Tensor): predicted CSDs, shape (N, C)
+        label (torch.Tensor): label CSDs, shape (N, C)
+        peptide_ids: peptide identity per observation: a 1D tensor / array (e.g. strings or ints) or a 2D tensor of
+            encoded sequences (identical rows = same peptide)
+        min_obs (int, optional): min. number of observations of a peptide. Defaults to 2.
+
+    Returns:
+        dict: within_peptide_r2, within_peptide_pearson, the same w/ suffix _single_cs & _multi_cs, and
+            within_peptide_n_peptides & within_peptide_n_obs (peptides w/ >= min_obs observations & their observations)
+
+    Author: Ayla Schröder
+    """
+    pred = torch.as_tensor(pred).detach().double().cpu()
+    label = torch.as_tensor(label).detach().double().cpu()
+    if isinstance(peptide_ids, torch.Tensor):
+        ids = peptide_ids.detach().cpu()
+        _, inverse, counts = torch.unique(
+            ids, dim=0 if ids.dim() > 1 else None, return_inverse=True, return_counts=True
+        )
+    else:  # e.g. strings
+        _, inverse, counts = np.unique(np.asarray(peptide_ids), return_inverse=True, return_counts=True)
+        inverse, counts = torch.as_tensor(inverse.ravel()), torch.as_tensor(counts)
+
+    def deviation(values: torch.Tensor) -> torch.Tensor:
+        """values minus the mean of their peptide"""
+        sums = torch.zeros(len(counts), dtype=values.dtype).index_add_(0, inverse, values)
+        return values - (sums / counts)[inverse]
+
+    keep = counts[inverse] >= min_obs
+    d_pred = deviation(mean_charge(pred))[keep]
+    d_label = deviation(mean_charge(label))[keep]
+    multi = (number_diff_cs_of(label) > 1)[keep]
+
+    out = {}
+    for suffix, rows in (("", slice(None)), ("_single_cs", ~multi), ("_multi_cs", multi)):
+        out[f"within_peptide_r2{suffix}"], out[f"within_peptide_pearson{suffix}"] = _r2_and_pearson(
+            d_label[rows], d_pred[rows]
+        )
+    out["within_peptide_n_peptides"] = int((counts >= min_obs).sum())
+    out["within_peptide_n_obs"] = int(keep.sum())
+    return out
+
+
 def apply_eval_metrics_per_seq(
     predicted_label: torch.Tensor,
     actual_label: torch.Tensor,

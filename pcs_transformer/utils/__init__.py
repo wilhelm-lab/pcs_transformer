@@ -20,6 +20,7 @@ from .config_utils import (
     load_n_parse_config,
     max_residues_from_config,
     model_kwargs_from_config,
+    resolve_output_normalization,
 )
 from .evaluation_utils import *
 from .inference_utils import (
@@ -42,10 +43,7 @@ __all__ = [
     "model_summary_n_graph",
     "apply_eval_metrics_mean_across_seq",
     "model_inference",
-    "masked_mean_squared_error",
-    "masked_mean_absolute_error",
     "apply_eval_metrics_per_seq",
-    "global_classification_eval_metrices",
     "global_multiclass_classification_eval_metrices",
     "save_checkpoint",
     "load_checkpoint",
@@ -58,8 +56,11 @@ __all__ = [
     "get_data",
     "validate_one_epoch",
     "validate_one_epoch_dom_cs",
+    "CSD_MONITOR_KEY",
+    "csd_monitor_score",
     "train_one_epoch",
     "load_n_parse_config",
+    "resolve_output_normalization",
     "model_kwargs_from_config",
     "dataset_kwargs_from_config",
     "load_model",
@@ -89,6 +90,7 @@ __all__ = [
     "evaluate_predictions_per_group",
     "eval_metric_means",
     "number_diff_cs_of",
+    "within_peptide_agreement",
     "SEQ_METRIC_FUNCTIONS",
     "DEFAULT_SEQ_METRICS",
     "THRESHOLD_METRICS",

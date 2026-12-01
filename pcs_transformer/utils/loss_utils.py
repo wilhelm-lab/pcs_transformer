@@ -3,20 +3,20 @@
 Author: Ayla Schröder
 """
 
+import inspect
 from typing import Tuple
 
 import torch
 import torch.nn as nn
 
+from ..output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
 from .custom_losses import (
-    AdjustedKLDivLoss,
     AdjustedMAELoss,
     AdjustedMSELoss,
     CosineLoss,
+    Entmax15FenchelYoungLoss,
     EuclideanDistanceLoss,
     JSDivergenceLoss,
-    KLMSELoss,
-    KLRootCosineLoss,
     RootCosineDistance,
     RPS_RootCosineLoss,
     RPSLoss,
@@ -32,36 +32,54 @@ available_losses = {
     "mse_loss": AdjustedMSELoss,
     "mae_loss": AdjustedMAELoss,
     "euclidean_distance_loss": EuclideanDistanceLoss,
-    "kl_div_loss": AdjustedKLDivLoss,
-    "kl_mse_loss": KLMSELoss,
     "root_cosine_loss": RootCosineDistance,
     "cosine_loss": CosineLoss,  # custom loss, analogous to Gorshkov et al. 2024
     "soft_cross_entropy_loss": SoftCrossEntropyLoss,
-    "kl_root_cos_loss": KLRootCosineLoss,
     "wasserstein_loss": WassersteinLoss,
     "js_div_loss": JSDivergenceLoss,
     "rps_loss": RPSLoss,
     "wasserstein_root_cosine_loss": WassersteinRootCosineLoss,
     "rps_root_cosine_loss": RPS_RootCosineLoss,
     "wasserstein_js_div_loss": Wasserstein_JSDivergenceLoss,
+    "entmax15_fy_loss": Entmax15FenchelYoungLoss,
     # add more (custom) losses here
 }
 
+# CSD losses tied to 1 output normalization (they have no normalization parameter); all other CSD losses get the output
+# normalization of the model as parameter `normalization`
+FIXED_NORMALIZATION_LOSSES = {
+    "soft_cross_entropy_loss": "softmax",
+    "entmax15_fy_loss": "entmax15",
+}
 
-def initialize_loss_criterion(loss_name: str | None, loss_params: dict, model_flavour: str) -> torch.nn.Module:
+
+def initialize_loss_criterion(
+    loss_name: str | None,
+    loss_params: dict,
+    model_flavour: str,
+    output_normalization: str | None = None,
+) -> torch.nn.Module:
     """Initialize the loss criterion: a torch loss or one of custom_losses (see available_losses).
+
+    For the relative (CSD) flavour, the output normalization of the model (model > output_normalization) is handed to
+    the loss as parameter `normalization`, so loss, validation, inference & calibration use the same one. Losses tied to
+    1 normalization (FIXED_NORMALIZATION_LOSSES) must match it.
 
     Args:
         loss_name (str): key of available_losses; None: the default loss of the model flavour (dominant:
-            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: rps_loss w/ entmax normalization)
-        loss_params (dict): parameters for the loss class, e.g. reduction & normalization
+            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: rps_loss)
+        loss_params (dict): parameters for the loss class, e.g. reduction; for the relative flavour w/o
+            `normalization` (it comes from output_normalization; an identical value is tolerated)
         model_flavour (str): flavour of the model (dominant, observed, relative)
+        output_normalization (str, optional): relative flavour: the output normalization of the model, "entmax15" or
+            "softmax"; None: entmax15 (the model default). Ignored for the other flavours. Defaults to None.
 
     Returns:
         criterion (torch.nn.Module): initialized loss function
 
     Raises:
         NotImplementedError: if the loss function is not implemented
+        ValueError: relative flavour: the loss doesn't fit the output normalization of the model
 
     Author: Ayla Schröder
     """
@@ -70,14 +88,26 @@ def initialize_loss_criterion(loss_name: str | None, loss_params: dict, model_fl
         raise NotImplementedError(f"{loss_name} is not available as loss. Choose from: {', '.join(available_losses)}")
 
     default_loss = available_losses["cross_entropy_loss"]  # for dominant CS
+    loss_params = dict(loss_params)
     if loss_name is None:
         loss_params = {"reduction": "none", **loss_params}
     if model_flavour == "observed":
         default_loss = available_losses["binary_cross_entropy_loss"]
     elif model_flavour == "relative":
         default_loss = available_losses["rps_loss"]
-        if loss_name is None:
-            loss_params = {"reduction": "none", "normalization": "entmax", **loss_params}
+        loss_name = "rps_loss" if loss_name is None else loss_name
+        normalization = canonical_output_normalization(output_normalization) or DEFAULT_CSD_OUTPUT_NORMALIZATION
+        given = canonical_output_normalization(loss_params.pop("normalization", None))
+        if given is not None and given != normalization:
+            raise ValueError(
+                f"loss_params normalization {given!r} differs from the output normalization of the model "
+                f"{normalization!r} - set it only once, as model > output_normalization"
+            )
+        fixed = FIXED_NORMALIZATION_LOSSES.get(loss_name)
+        if fixed is not None and fixed != normalization:
+            raise ValueError(f"{loss_name} needs the output normalization {fixed!r}, the model has {normalization!r}")
+        if "normalization" in inspect.signature(available_losses[loss_name].__init__).parameters:
+            loss_params["normalization"] = normalization
 
     loss_class = available_losses.get(loss_name, default_loss)
     criterion = loss_class(**loss_params)
@@ -134,8 +164,9 @@ def calc_mean_loss(
         label (torch.Tensor): PMF labels, same shape as prediction
         criterion (torch.nn.Module): loss function
         loss_percentile_excl_from_mean (float, optional): percentile of worst losses to exclude
-        multimodal_weighting (bool): whether to up-weight multimodal samples (CSD w/ several observed CS)
-        max_weight (float): cap for multimodal weights
+        multimodal_weighting (bool): whether to up-weight multimodal samples (CSD w/ several observed CS): weight
+            sqrt(number of CSs in the label), normalized to sum 1 over the (untrimmed) samples
+        max_weight (float): cap for multimodal weights (sqrt(6) ~ 2.45 for 6 CSs, so the default 4 never applies)
         return_trimmed (bool): whether to return trimmed samples
         sample_sequences (torch.Tensor, optional): sequences corresponding to samples, shape (batch_size, seq_length),
             only needed for logging in case of return_trimmed = True
@@ -178,7 +209,7 @@ def calc_mean_loss(
 
     # optional multimodality weighting
     if multimodal_weighting:
-        # number of active modes (robust to soft PMFs)
+        # number of CSs in the label
         n_modes = (label > 0).sum(dim=1)
 
         # sublinear + capped weighting

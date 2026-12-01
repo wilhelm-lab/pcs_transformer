@@ -78,6 +78,7 @@ model:
     num_transformer_layers: 6
     num_charges: 6
     model_flavour: "relative"       # "relative", "dominant", "observed"
+    output_normalization: "entmax15"   # logits -> probabilities ("entmax15" or "softmax"), used by loss, validation, inference & calibration
     scalar_meta_features_count: 0    # 0 or 4; if not 0, their names (containing "_scaled") must be in model_feature
     categorical_meta_feat_nr_cat: [41, 1309]    # [41], [1309], [8, 8, 12] or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
     metadata_embedding_dim: 6
@@ -102,26 +103,25 @@ loss:
     loss_params:
         reduction: "none"
         # the following params are only relevant for some tested losses
-        normalization: "entmax"   #"softmax", "entmax", None
         #scale_factor: 100
         #masking: False
         #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
     return_trimmed: False   # saves the trimmed training samples per epoch
-    multimodal_weighting: True   # only relevant & applicable for CSD case
+    multimodal_weighting: False  #True   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100
-    # TODO make early stopper work for CSD!
+    # CSD: the early stopper & ReduceLROnPlateau monitor val_rps_macro = 1/2 * (RPS single-CS + RPS multi-CS) on the whole validation set (lower = better), the same for every loss
     early_stopper:
         patience: 12   #(2 × (scheduler patience + 1))
-        min_delta: 0.001   # relative: the validation MCC must rise by >= 0.1 % (~0.0009 at MCC 0.89) to reset the patience; the best model state is kept regardless
+        min_delta: 0.001   # relative: the monitored validation score must improve by >= 0.1 % to reset the patience; the best model state is kept regardless
     warmup:   # linear LR increase per batch before the lr_scheduler takes over; remove to disable
         epochs: 3
         start_factor: 0.01
     lr_scheduler: "ReduceLROnPlateau"   # options: "ReduceLROnPlateau", "CyclicLR"
     lf_scheduler_params:
-        # ReduceLROnPlateau (mode is set by the training script: "max" for the MCC of the dominant CS) params:
+        # ReduceLROnPlateau (mode is set by the training script: "min" for val_rps_macro of CSD models) params:
         factor: 0.1
         patience: 5
         min_lr: 1.0e-05

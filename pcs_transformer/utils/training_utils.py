@@ -17,7 +17,6 @@ import torch
 import torch.optim as optim
 from dlomix.data import load_processed_dataset
 from dlomix.data.charge_state import ChargeStateDataset
-from entmax import entmax15
 from torchinfo import summary
 from torchview import draw_graph
 
@@ -25,6 +24,7 @@ from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
     dominant_cs_mcc,
     eval_metric_means,
+    within_peptide_agreement,
 )
 from .loss_utils import calc_loss, calc_mean_loss
 
@@ -609,6 +609,32 @@ def train_one_epoch(
     return train_loss_sum, train_step_count, _concat_trimmed(trimmed_batches)
 
 
+# loss-independent validation score of CSD models for the early stopper & ReduceLROnPlateau (lower = better): the RPS
+# averaged w/ equal weight over single- & multi-CS sequences (macro average), see csd_monitor_score()
+CSD_MONITOR_KEY = "val_rps_macro"
+CSD_MONITOR_METRICS = ("rps_single_cs", "rps_multi_cs")
+
+
+def csd_monitor_score(eval_metrics: dict) -> float:
+    """Loss-independent validation score of CSD models (CSD_MONITOR_KEY): 1/2 * (RPS_single-CS + RPS_multi-CS).
+
+    The same score for every loss, so all models are stopped & their LR reduced by the same yardstick; the macro
+    average keeps the single-CS sequences (~77 % of the data) from dominating. A CS category w/o sequences (NaN) is
+    left out.
+
+    Args:
+        eval_metrics (dict): means across the validation set, see evaluation_utils.eval_metric_means()
+
+    Returns:
+        float: the score (NaN if neither category has sequences)
+
+    Author: Ayla Schröder
+    """
+    values = [eval_metrics.get(m, float("nan")) for m in CSD_MONITOR_METRICS]
+    values = [v for v in values if v == v]  # w/o NaN
+    return sum(values) / len(values) if values else float("nan")
+
+
 def validate_one_epoch(
     model,
     val_loader,
@@ -620,8 +646,12 @@ def validate_one_epoch(
     num_charges: int,
     csd_eval_metrics: bool = True,
     return_trimmed: bool = False,
-):
+) -> tuple[dict, dict | None]:
     """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
+
+    The predictions of all batches are collected first & the loss & every metric are calculated once across the whole
+    validation set, so they don't depend on how the (unshuffled) validation data is split into batches - also the
+    trimming & the multimodal weights (normalized over the whole validation set).
 
     Args:
         model (torch.nn.Module): model to be validated
@@ -634,87 +664,92 @@ def validate_one_epoch(
         device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
         csd_eval_metrics (bool): whether to compute the fixed set of sequence-wise CSD evaluation metrics
-            (evaluation_utils.DEFAULT_SEQ_METRICS), only meaningful for CSD (relative) models
+            (evaluation_utils.DEFAULT_SEQ_METRICS) on the probabilities of the model (model.to_probabilities(), the
+            output normalization of the model) & the loss-independent monitor score (csd_monitor_score()); only
+            meaningful for CSD (relative) models
         return_trimmed (bool): whether to return trimmed samples
     Returns:
-        float: sum of validation losses for the epoch
-        dict: evaluation metrics, means across the whole validation set, separately for single- & multi-CS sequences
-            ({f"{metric}_{single_cs|multi_cs}": mean}, see evaluation_utils.eval_metric_means()); empty if
-            csd_eval_metrics is False
+        dict: across the whole validation set
+            val_loss: mean loss (w/ trimming & multimodal weighting, as in training)
+            val_loss_untrimmed: mean loss w/o trimming (= val_loss if there is no trimming)
+            dom_cs_mcc: MCC of the dominant CS (argmax of label vs. argmax of prediction), no trimming, no weighting
+            w/ csd_eval_metrics: val_{metric}_{single_cs|multi_cs} (means, see evaluation_utils.eval_metric_means())
+                & CSD_MONITOR_KEY (csd_monitor_score()), and val_within_peptide_* (evaluation_utils.
+                within_peptide_agreement(): differences between the observations of the same peptide, identified by
+                its encoded sequence)
         trimmed : dict | None
-            Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
-            prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
-            or nothing was trimmed.
-        dom_cs_mcc : float
-            MCC of the dominant CS (argmax of label vs. argmax of prediction) across the whole
-            validation set (no trimming, no weighting).
-        val_loss_untrimmed_sum : float
-            sum of validation losses without trimming, same as the first return value if there is no trimming
+            Trimmed samples, dict with keys: prediction, label, loss, sequence, batch_nr (per sample; batch_nr 1: the
+            whole validation set); None if return_trimmed=False or nothing was trimmed.
 
     Author:
         Ayla Schröder
     """
     model.eval()
-    val_loss_sum = 0.0
-    val_loss_untrimmed_sum = 0.0
-    eval_metric_sums = None
-    trimmed_batches = []
-    pred_dom_cs, label_dom_cs = [], []
+    predictions, labels, sequences = [], [], []
 
     with torch.no_grad():
-        for b_nr, val_batch in enumerate(val_loader, start=1):
+        for val_batch in val_loader:
             val_seq = val_batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
-            val_label = val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32)
-
             scalar_meta, cat_meta = metadata_tensor_collector(val_batch, data_column_kwargs["model_features"], device)
+            predictions.append(
+                model(
+                    src=val_seq,
+                    list_of_scalar_meta_tensors=scalar_meta,
+                    list_of_categorical_meta_tensors=cat_meta,
+                )
+            )
+            labels.append(val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32))
+            if return_trimmed or csd_eval_metrics:
+                sequences.append(val_seq.cpu())  # the peptide identity
 
-            val_prediction = model(
-                src=val_seq,
-                list_of_scalar_meta_tensors=scalar_meta,
-                list_of_categorical_meta_tensors=cat_meta,
+        prediction = torch.cat(predictions)
+        label = torch.cat(labels)
+
+        val_loss, trimmed = calc_mean_loss(
+            prediction=prediction,
+            label=label,
+            criterion=criterion,
+            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+            multimodal_weighting=multimodal_weighting,
+            return_trimmed=return_trimmed,
+            sample_sequences=torch.cat(sequences).to(device) if return_trimmed else None,
+        )
+        if loss_percentile_excl_from_mean is None:
+            val_loss_untrimmed = val_loss
+        else:
+            val_loss_untrimmed, _ = calc_mean_loss(
+                prediction=prediction, label=label, criterion=criterion, multimodal_weighting=multimodal_weighting
             )
 
-            val_loss, trimmed = calc_mean_loss(
-                prediction=val_prediction,
-                label=val_label,
-                criterion=criterion,
-                loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
-                multimodal_weighting=multimodal_weighting,
-                return_trimmed=return_trimmed,
-                sample_sequences=val_seq,
+        metrics = {
+            "val_loss": val_loss.item(),
+            "val_loss_untrimmed": val_loss_untrimmed.item(),
+            # 0-based dominant CS
+            "dom_cs_mcc": dominant_cs_mcc(
+                torch.argmax(prediction, dim=1).cpu(), torch.argmax(label, dim=1).cpu(), num_charges, one_based=False
+            ),
+        }
+
+        if csd_eval_metrics:
+            # evaluation metrics expect probability vectors: the output normalization of the model
+            eval_metrics = eval_metric_means(
+                apply_eval_metrics_mean_across_seq(
+                    predicted_label=model.to_probabilities(prediction), actual_label=label
+                )
             )
-            val_loss_sum += val_loss.item()
+            metrics.update({f"val_{key}": value for key, value in eval_metrics.items()})
+            metrics[CSD_MONITOR_KEY] = csd_monitor_score(eval_metrics)
+            # differences between the observations (raw files) of the same peptide
+            metrics.update(
+                {
+                    f"val_{key}": value
+                    for key, value in within_peptide_agreement(
+                        model.to_probabilities(prediction), label, torch.cat(sequences)
+                    ).items()
+                }
+            )
 
-            if loss_percentile_excl_from_mean is None:
-                val_loss_untrimmed_sum += val_loss.item()
-            else:
-                val_loss_untrimmed, _ = calc_mean_loss(
-                    prediction=val_prediction,
-                    label=val_label,
-                    criterion=criterion,
-                    multimodal_weighting=multimodal_weighting,
-                )
-                val_loss_untrimmed_sum += val_loss_untrimmed.item()
-
-            trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
-
-            # 0-based dominant CS for the MCC over the whole validation set
-            pred_dom_cs.append(torch.argmax(val_prediction, dim=1).cpu())
-            label_dom_cs.append(torch.argmax(val_label, dim=1).cpu())
-
-            if csd_eval_metrics:
-                # evaluation metrics expect probability vectors, the model outputs logits -> entmax15 (the output
-                # activation of the CSD model, as in inference_utils)
-                eval_metric_sums = apply_eval_metrics_mean_across_seq(
-                    predicted_label=entmax15(val_prediction, dim=-1),
-                    actual_label=val_label,
-                    eval_metric_sums=eval_metric_sums,
-                )
-
-    dom_cs_mcc = dominant_cs_mcc(torch.cat(pred_dom_cs), torch.cat(label_dom_cs), num_charges, one_based=False)
-    eval_metrics = eval_metric_means(eval_metric_sums) if eval_metric_sums is not None else {}
-
-    return val_loss_sum, eval_metrics, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
+    return metrics, _concat_trimmed([_add_batch_nr(trimmed, 1)])
 
 
 def validate_one_epoch_dom_cs(

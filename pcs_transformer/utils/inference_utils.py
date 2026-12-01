@@ -24,7 +24,6 @@ import numpy as np
 import pandas as pd
 import torch
 from dlomix.data.charge_state import ChargeStateDataset
-from entmax import entmax15
 
 from .._worker_init import silent_import_utils
 from .calibration_utils import (
@@ -128,9 +127,9 @@ def model_inference(
     output & a warning reports how many. Without any predictable sequences, the output columns are empty.
 
     Returns:
-        dict: per sequence: "predicted_vector_logits", "predicted_vector_softmax",
-            "predicted_vector_entmax15", the label (key: label_column), all dataset_columns_to_keep
-            and "predicted_dom_cs" (1-based).
+        dict: per sequence: "predicted_vector_logits", "predicted_vector_probabilities" (the logits normalized w/
+            the output normalization of the model, see PrecursorChargeStateTransformerEncoder.to_probabilities()),
+            the label (key: label_column), all dataset_columns_to_keep and "predicted_dom_cs" (1-based).
 
     Author: Ayla Schröder
     """
@@ -138,8 +137,6 @@ def model_inference(
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
     logits_predictions_vector = []
-    softmax_predictions_vector = []
-    entmax_predictions_vector = []
     label_vectors = []
 
     not_truncated = _not_truncated_mask(hugg_dataset, seq_column)
@@ -206,11 +203,9 @@ def model_inference(
                 )
 
             logits_predictions_vector.append(charge_prediction)
-            softmax_predictions_vector.append(torch.nn.functional.softmax(charge_prediction, dim=-1))
-            entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
 
     if len(logits_predictions_vector) == 0:
-        empty_columns = ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"]
+        empty_columns = ["predicted_vector_logits", "predicted_vector_probabilities"]
         return {col: [] for col in [*empty_columns, "predicted_dom_cs", label_column, *dataset_columns_to_keep]}
 
     logits_all = torch.cat(logits_predictions_vector)
@@ -218,8 +213,8 @@ def model_inference(
     joined_predictions_per_seq = {
         # inference predictions
         "predicted_vector_logits": _as_per_seq_column(logits_all),
-        "predicted_vector_softmax": _as_per_seq_column(torch.cat(softmax_predictions_vector)),
-        "predicted_vector_entmax15": _as_per_seq_column(torch.cat(entmax_predictions_vector)),
+        # the output normalization of the model (the same as in the loss & validation)
+        "predicted_vector_probabilities": _as_per_seq_column(pcs_transformer_encoder.to_probabilities(logits_all)),
         # +1 is needed, cause cs starts at 1, index is 0-based
         "predicted_dom_cs": torch.argmax(logits_all, dim=1).cpu().numpy() + 1,
         # true labels
@@ -406,15 +401,13 @@ def _infer_group(
         predictions = predictions.rename(
             columns={
                 label_column: "csd_vector",
-                "predicted_vector_entmax15": "csd_prediction",
+                "predicted_vector_probabilities": "csd_prediction",
             }
         )
-        predictions = predictions.drop(["predicted_vector_logits", "predicted_vector_softmax"], axis=1)
+        predictions = predictions.drop(["predicted_vector_logits"], axis=1)
     elif config["model"]["model_flavour"] == "dominant":
         # dominant CS case: drop the unneeded columns
-        predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"], axis=1
-        )
+        predictions = predictions.drop(["predicted_vector_logits", "predicted_vector_probabilities"], axis=1)
     else:
         raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")
 
@@ -638,7 +631,8 @@ def run_inference(
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
             PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, calibration_peptide, inference_pid,
             predicted_dom_cs (1-based); w/ calibrate_rid also inference_rid. Additionally for CSD (flavour
-            "relative"): csd_vector (label) and csd_prediction (entmax15-normalized prediction, probability space).
+            "relative"): csd_vector (label) and csd_prediction (prediction in probability space, w/ the output
+            normalization of the model: config model > output_normalization).
             PXD_id & raw_file_int_categ are the original identifiers of the input data;
             inference_pid (inference_rid) is the calibrated PXD_id_int_categ (raw_file_int_categ);
             calibration_peptide marks the peptides used for the calibration (evaluate on the others for an

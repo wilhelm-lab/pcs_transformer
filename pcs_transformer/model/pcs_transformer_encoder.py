@@ -11,6 +11,11 @@ import torch
 import torch.nn as nn
 
 from ..layers.positional_encoding import PositionalEncoding
+from ..output_normalization import (
+    DEFAULT_CSD_OUTPUT_NORMALIZATION,
+    canonical_output_normalization,
+    output_normalization_fn,
+)
 
 
 def _encoded_seq_len(max_seq_len: int) -> int:
@@ -29,6 +34,9 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
     It can handle metadata inputs by integrating them before the Transformer Encoder layers.
     It can be used for different prediction tasks (relative, observed, dominant charge state (distribution)) by changing
     the final activation function.
+    forward() returns logits (relative & dominant); to_probabilities() turns them into probability vectors w/ the output
+    normalization of the model (relative: output_normalization, softmax or entmax15; dominant: softmax) - the one
+    setting used by the loss, validation, inference & calibration.
     Metadata: categorical features (integer categories -> nn.Embedding) & scalar features (-> nn.Linear) are combined
     into 1 metadata token that is appended to the sequence (pre_transf_concat) or multiplied w/ it (pre_transf_mult).
 
@@ -51,6 +59,7 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
         metadata_embedding_dim: int = 8,
         meta_integration_way: str = "pre_transf_concat",
         categorical_meta_embedding_init_std: Iterable | None = None,
+        output_normalization: str | None = None,
     ):
         """Initialize the PrecursorChargeStateTransformerEncoder model.
 
@@ -78,12 +87,16 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 categorical_meta_feat_nr_cat) the std of the normal distribution its embedding is initialized with;
                 0 initializes it w/ zeros (= no deviation at the start), None keeps the nn.Embedding default N(0, 1).
                 Only relevant for training, loaded weights replace the initialization. Defaults to None (all N(0, 1)).
+            output_normalization (str, optional): logits -> probabilities, see to_probabilities() &
+                output_normalization.py. relative: "entmax15" or "softmax" (None: entmax15); dominant: only "softmax"
+                (None: softmax); observed: None (the sigmoid is already the final activation). Defaults to None.
 
         Raises:
             ValueError: If meta_integration_way is not one of the predefined values
                 ('pre_transf_mult', 'pre_transf_concat') in case of presence of metadata.
             ValueError: If categorical_meta_embedding_init_std doesn't have 1 entry per categorical feature.
             ValueError: If model_flavour is not one of 'relative', 'observed' or 'dominant'.
+            ValueError: If output_normalization doesn't fit the model flavour.
 
         Author: Ayla Schröder
         """
@@ -242,6 +255,34 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 "you have to use one of the 3 predefined model flavours 'relative', 'observed' or 'dominant'"
             )
 
+        # logits -> probabilities (to_probabilities), shared by loss, validation, inference & calibration
+        output_normalization = canonical_output_normalization(output_normalization)
+        if self.model_flavour == "relative":
+            self.output_normalization = output_normalization or DEFAULT_CSD_OUTPUT_NORMALIZATION
+        elif self.model_flavour == "dominant":
+            if output_normalization not in (None, "softmax"):
+                raise ValueError(f"dominant CS models use softmax (cross entropy), not {output_normalization!r}")
+            self.output_normalization = "softmax"
+        else:
+            if output_normalization is not None:
+                raise ValueError("observed CS models have a sigmoid output, output_normalization must be None")
+            self.output_normalization = None
+        self._normalization_fn = output_normalization_fn(self.output_normalization)
+
+    def to_probabilities(self, logits: torch.Tensor) -> torch.Tensor:
+        """Model output (logits, as returned by forward()) -> probability vectors w/ the output normalization of the
+        model (identity for the observed flavour, its output is already a sigmoid).
+
+        Args:
+            logits (torch.Tensor): shape (batch_size, nr_of_charge_states)
+
+        Returns:
+            torch.Tensor: same shape, every row sums to 1 (relative & dominant)
+
+        Author: Ayla Schröder
+        """
+        return logits if self._normalization_fn is None else self._normalization_fn(logits)
+
     def forward(
         self,
         src: torch.Tensor,
@@ -267,8 +308,13 @@ class PrecursorChargeStateTransformerEncoder(nn.Module):
                 Defaults to None.
 
         Returns:
-            torch.Tensor (csd_prediction): charge state distribution prediction vector of
-                shape (batch_size, nr_of_charge_states)
+            torch.Tensor: shape (batch_size, nr_of_charge_states), 1 row per sequence, 1 value per CS (the mean over
+                the non-padding positions of the sequence). What the values are depends on the model flavour:
+                - relative (CSD) & dominant: logits, i.e. unnormalized scores (any real number, the rows don't sum
+                  to 1). to_probabilities() turns them into probability vectors w/ the output normalization of the
+                  model (relative: output_normalization, softmax or entmax15; dominant: softmax). The losses get these
+                  logits & normalize them themselves.
+                - observed: a probability per CS (sigmoid, each in [0, 1]; the rows don't sum to 1).
 
         Author: Ayla Schröder
         """

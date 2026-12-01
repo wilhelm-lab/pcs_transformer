@@ -23,7 +23,7 @@ the experimental setup. From the (modified) peptide sequence, the PCS Transforme
 
 | Model flavour | Prediction | Default loss | Label column (example configs) |
 | --- | --- | --- | --- |
-| `relative` | full charge state distribution (CSD) over charges 1–6 | RPS w/ entmax normalization | `csd_vector` |
+| `relative` | full charge state distribution (CSD) over charges 1–6 | RPS (entmax15 output normalization) | `csd_vector` |
 | `dominant` | dominant (most abundant) charge state | cross entropy | `dominant_cs_vector` |
 | `observed` | set of observed charge states (experimental) | binary cross entropy | |
 
@@ -90,6 +90,11 @@ examples are the SLURM scripts, which write the config & start the training:
 - `pcs_transformer/run_train_pcs_transformer_CSD.sh`: CSD model (`relative` flavour)
 - `pcs_transformer/run_train_pcs_transformer_domCS.sh`: dominant charge state model (`dominant` flavour)
 
+The model always returns logits. For CSD models, `model > output_normalization` (`entmax15` (default) or `softmax`)
+is the one normalization logits -> probabilities used by the loss, the validation metrics, inference & calibration
+(`output_normalization.py`). Dominant CS models: the MCC on the validation set, CSD models: the loss-independent score
+`val_rps_macro` = 1/2 · (RPS on single-CS + RPS on multi-CS peptides) controls early stopping & ReduceLROnPlateau.
+
 Each run writes to its output dir: the parsed config incl. runtime parameters (`config_updated.yaml`, e.g. the learned
 alphabet), checkpoints, the best model state & its metrics, and the known PID / RID mappings needed for calibration.
 Log in to W&B (`wandb login`) or run offline (`WANDB_MODE=offline`).
@@ -126,6 +131,7 @@ pcs_transformer/
 ├── inference_unseen_data.ipynb      # inference w/ PID / RID calibration
 ├── model/                           # PrecursorChargeStateTransformerEncoder
 ├── layers/                          # positional encoding
+├── output_normalization.py          # logits -> probabilities (softmax / entmax15), shared by loss, validation & inference
 ├── resources/                       # known PID / RID mappings of the training data (combi40)
 └── utils/                           # config, training, losses, evaluation, calibration, inference & model loading
 ```

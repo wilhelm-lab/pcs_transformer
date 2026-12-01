@@ -98,17 +98,11 @@ optimizer:
     betas: [0.9, 0.98]
     eps: 1.0e-09
 loss:
-    #loss_method: "cross_entropy_loss"  # this is optional, the 3 model flavours have pre-defined losses
+    #loss_method: "cross_entropy_loss"  # optional, cross entropy is the default of the dominant flavour (softmax output)
     loss_params:
         reduction: "none"
-        # the following params are only relevant for some tested losses
-        #normalization: "entmax"   #"softmax", "entmax", None
-        #scale_factor: 100
-        #masking: False
-        #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
     return_trimmed: False   # saves the trimmed training samples per epoch
-    multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100

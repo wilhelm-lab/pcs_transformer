@@ -22,6 +22,7 @@ from tqdm.auto import tqdm
 
 from pcs_transformer import PrecursorChargeStateTransformerEncoder
 from pcs_transformer.utils import (
+    CSD_MONITOR_KEY,
     DEFAULT_SEED,
     EarlyStopper,
     get_data,
@@ -100,20 +101,31 @@ def train_val_pipeline(hyperparameters):
                 {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions excluded from the mean,
                 multimodal weighting: {config.loss.get("multimodal_weighting", False)})."""
             )
+        # CSD: the loss gets the output normalization of the model (also used for validation, inference & calibration)
         criterion = initialize_loss_criterion(
             loss_name=config.loss["loss_method"] if "loss_method" in config.loss else None,
             loss_params=loss_params,
             model_flavour=config.model["model_flavour"],
+            output_normalization=pcs_transformer_encoder.output_normalization,
         )
 
         # initialize optimizer
         optimizer = optim.Adam(pcs_transformer_encoder.parameters(), **config.optimizer)
 
-        # training & validation
-        # dominant CS: validation w/o trimming, the MCC across the whole validation set controls the early stopper &
-        # ReduceLROnPlateau (higher = better); other flavours: the untrimmed validation loss (lower = better)
-        dom_cs = config.model["model_flavour"] == "dominant"
-        monitored_metric, mode = ("dom_cs_mcc", "max") if dom_cs else ("val_loss_untrimmed", "min")
+        # training & validation: the monitored validation metric controls the early stopper & ReduceLROnPlateau
+        # dominant CS: validation w/o trimming, the MCC across the whole validation set (higher = better)
+        # CSD (relative): the loss-independent score CSD_MONITOR_KEY = 1/2 * (RPS_single-CS + RPS_multi-CS) (lower =
+        # better), the same for every loss
+        # other flavours: the untrimmed validation loss (lower = better)
+        is_dom_cs = config.model["model_flavour"] == "dominant"
+        is_csd = config.model["model_flavour"] == "relative"
+        if is_dom_cs:
+            monitored_metric, mode = "dom_cs_mcc", "max"
+        elif is_csd:
+            monitored_metric, mode = CSD_MONITOR_KEY, "min"
+        else:
+            monitored_metric, mode = "val_loss_untrimmed", "min"
+        print(f"monitored validation metric (early stopper & ReduceLROnPlateau): {monitored_metric} ({mode})")
         scheduler = initialize_lr_scheduler(optimizer, config.training, mode=mode)
         warmup = initialize_lr_warmup(optimizer, config.training, steps_per_epoch=len(data.tensor_train_data))
         early_stopper = EarlyStopper(**{**config.training["early_stopper"], "mode": mode})
@@ -150,8 +162,6 @@ def train_val_pipeline(hyperparameters):
                 optimizer=optimizer,
                 criterion=criterion,
                 loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
-                # only relevant for the "relative" (CSD) model flavour; defaults to False
-                # (matching calc_loss()'s own default) so other flavours don't need to set it
                 multimodal_weighting=config.loss.get("multimodal_weighting", False),
                 scheduler=scheduler,
                 training_kwargs=config.training,
@@ -166,7 +176,7 @@ def train_val_pipeline(hyperparameters):
             eval_metrics_per_epoch = {"train_loss": train_loss_sum / len(data.tensor_train_data)}
 
             # Validate
-            if dom_cs:
+            if is_dom_cs:
                 # w/o trimming, every metric calculated once across the whole validation set
                 eval_metrics_per_epoch.update(
                     validate_one_epoch_dom_cs(
@@ -179,38 +189,22 @@ def train_val_pipeline(hyperparameters):
                     )
                 )
             else:
-                (
-                    val_loss_sum,
-                    val_eval_metrics,
-                    trimmed_val,
-                    dom_cs_mcc,
-                    val_loss_untrimmed_sum,
-                ) = validate_one_epoch(
+                # loss & every metric calculated once across the whole validation set
+                val_metrics, trimmed_val = validate_one_epoch(
                     model=pcs_transformer_encoder,
                     val_loader=data.tensor_val_data,
                     data_column_kwargs=config.shared_of_data_n_training,
                     criterion=criterion,
                     loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
-                    # only relevant for the "relative" (CSD) model flavour; defaults to False
-                    # (matching calc_loss()'s own default) so other flavours don't need to set it
                     multimodal_weighting=config.loss.get("multimodal_weighting", False),
                     device=device,
                     num_charges=config.model["num_charges"],
-                    # the CSD evaluation metrics need CSD labels
-                    csd_eval_metrics=config.model["model_flavour"] == "relative",
+                    # the CSD evaluation metrics (& the CSD monitor score) need CSD labels
+                    csd_eval_metrics=is_csd,
                     return_trimmed=return_trimmed,
                 )
                 save_trimmed(trimmed_val, "val", epoch)
-
-                # per-batch sums -> per-epoch averages
-                val_loader_len = len(data.tensor_val_data)
-                eval_metrics_per_epoch["val_loss"] = val_loss_sum / val_loader_len
-                eval_metrics_per_epoch["val_loss_untrimmed"] = val_loss_untrimmed_sum / val_loader_len
-                # already means across the whole validation set, per single- & multi-CS sequences
-                for key, val in val_eval_metrics.items():
-                    eval_metrics_per_epoch[f"val_{key}"] = val
-                # already a value across the whole validation set
-                eval_metrics_per_epoch["dom_cs_mcc"] = dom_cs_mcc
+                eval_metrics_per_epoch.update(val_metrics)
             eval_metrics_per_epoch["epoch"] = epoch
 
             # Scheduler step for ReduceLROnPlateau, after the warmup (CyclicLR is stepped per batch)

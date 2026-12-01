@@ -107,7 +107,8 @@ def select_calibration_peptides(
 def default_criterion(config: dict) -> torch.nn.Module:
     """Same loss criterion as during training, but per sequence (reduction="none").
 
-    No "loss" section in the config -> loss_method None: default loss of the model flavour.
+    No "loss" section in the config -> loss_method None: default loss of the model flavour. CSD: w/ the output
+    normalization of the model (model > output_normalization, see config_utils.resolve_output_normalization()).
 
     Author: Ayla Schröder
     """
@@ -116,6 +117,7 @@ def default_criterion(config: dict) -> torch.nn.Module:
         loss_name=loss_config.get("loss_method"),
         loss_params={**loss_config.get("loss_params", {}), "reduction": "none"},
         model_flavour=config["model"]["model_flavour"],
+        output_normalization=config["model"].get("output_normalization"),
     )
 
 
