@@ -90,16 +90,21 @@ def train_val_pipeline(hyperparameters):
         )
 
         # initialize loss criterion (either of choice or default per model flavour)
-        # loss trimming & multimodal weighting need the per-sample losses (reduction="none")
+        # loss trimming & sample weighting (multi-CS weight / gradual multimodal weighting) need the per-sample losses
+        # (reduction="none")
         loss_params = dict(config.loss["loss_params"])
-        if config.loss["loss_percentile_excl_from_mean"] is not None or config.loss.get("multimodal_weighting", False):
+        # parsed & checked by config_utils.resolve_multi_cs_weight()
+        multi_cs_weight = config.loss.get("multi_cs_weight", 1.0)
+        # (multi_cs_weight = 1: no weighting, also w/ multimodal_weighting)
+        if config.loss["loss_percentile_excl_from_mean"] is not None or multi_cs_weight != 1:
             if loss_params.get("reduction", "none") != "none":
                 print(f"loss_params: reduction={loss_params['reduction']!r} replaced by 'none' (trimming / weighting)")
             loss_params["reduction"] = "none"
             print(
                 f"""Loss criterion for training & validation is initialized with reduction='none' (loss trimming:
                 {config.loss["loss_percentile_excl_from_mean"]} percentile worst predictions excluded from the mean,
-                multimodal weighting: {config.loss.get("multimodal_weighting", False)})."""
+                multimodal weighting: {config.loss.get("multimodal_weighting", False)}, multi-CS weight:
+                {multi_cs_weight})."""
             )
         # CSD: the loss gets the output normalization of the model (also used for validation, inference & calibration)
         criterion = initialize_loss_criterion(
@@ -169,6 +174,7 @@ def train_val_pipeline(hyperparameters):
                 train_step_count_start=train_step_count,
                 return_trimmed=return_trimmed,
                 warmup=warmup,
+                multi_cs_weight=multi_cs_weight,
             )
             save_trimmed(trimmed_train, "train", epoch)
 
@@ -202,6 +208,7 @@ def train_val_pipeline(hyperparameters):
                     # the CSD evaluation metrics (& the CSD monitor score) need CSD labels
                     csd_eval_metrics=is_csd,
                     return_trimmed=return_trimmed,
+                    multi_cs_weight=multi_cs_weight,
                 )
                 save_trimmed(trimmed_val, "val", epoch)
                 eval_metrics_per_epoch.update(val_metrics)

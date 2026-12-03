@@ -129,3 +129,131 @@ def test_initialize_loss_criterion_accepts_matches():
     initialize_loss_criterion("rps_loss", {"reduction": "none", "normalization": "entmax"}, "relative", "entmax15")
     with pytest.raises(NotImplementedError):
         initialize_loss_criterion("kl_div_loss", {"reduction": "none"}, "relative", "softmax")
+
+
+# ---------------- multi-CS weighting (calc_mean_loss)
+def test_multi_cs_weight_is_a_weighted_mean():
+    from pcs_transformer.utils.loss_utils import calc_mean_loss, multi_cs_sample_weights
+
+    label = torch.tensor([[0, 1.0, 0, 0, 0, 0], [0, 0.6, 0.4, 0, 0, 0], [0, 0, 1.0, 0, 0, 0]], dtype=torch.float64)
+    criterion = AdjustedMSELoss("none", "softmax")
+    z = torch.randn(3, 6, dtype=torch.float64)
+    per_sample = criterion(z, label)
+    # 1 = no weighting: the plain mean, no weights
+    assert multi_cs_sample_weights(label) is None
+    assert torch.allclose(calc_mean_loss(z, label, criterion)[0], per_sample.mean())
+    # w = 4: the multi-CS sample (row 1) counts 4x
+    weights = multi_cs_sample_weights(label, multi_cs_weight=4)
+    assert weights.tolist() == [1, 4, 1]
+    expected = (per_sample * torch.tensor([1, 4, 1.0], dtype=torch.float64)).sum() / 6
+    assert torch.allclose(calc_mean_loss(z, label, criterion, multi_cs_weight=4)[0], expected)
+
+
+@pytest.mark.parametrize("kwargs", [dict(multi_cs_weight=0), dict(multi_cs_weight=-1, multimodal_weighting=True)])
+def test_multi_cs_weight_rejects_invalid(kwargs):
+    from pcs_transformer.utils.loss_utils import multi_cs_sample_weights
+
+    with pytest.raises(ValueError):
+        multi_cs_sample_weights(ONEHOT, **kwargs)
+
+
+def test_multi_cs_weight_needs_per_sample_losses():
+    from pcs_transformer.utils.loss_utils import calc_mean_loss
+
+    with pytest.raises(ValueError):
+        calc_mean_loss(Z, Q, AdjustedMSELoss("mean", "softmax"), multi_cs_weight=2)
+
+
+def test_multimodal_weighting_is_gradual():
+    from pcs_transformer.utils.loss_utils import multi_cs_sample_weights
+
+    label = torch.tensor(
+        [
+            [0, 1.0, 0, 0, 0, 0],  # 1 CS
+            [0, 0.98, 0.02, 0, 0, 0],  # 2 CSs (a small CS counts fully)
+            [0, 0.5, 0.3, 0.2, 0, 0],  # 3 CSs
+            [0.1, 0.4, 0.3, 0.2, 0, 0],  # 4 CSs
+        ],
+        dtype=torch.float64,
+    )
+    assert multi_cs_sample_weights(label, multimodal_weighting=True, multi_cs_weight=4).tolist() == [1, 4, 8, 12]
+    # w = 1: no weighting, also w/ multimodal_weighting (& no per-sample losses needed)
+    assert multi_cs_sample_weights(label, multimodal_weighting=True) is None
+    from pcs_transformer.utils.loss_utils import calc_mean_loss
+
+    loss, _ = calc_mean_loss(Z[:4], label, AdjustedMSELoss("mean", "softmax"), multimodal_weighting=True)
+    assert torch.allclose(loss, AdjustedMSELoss("mean", "softmax")(Z[:4], label))
+    assert multi_cs_sample_weights(label, multi_cs_weight=4).tolist() == [1, 4, 4, 4]
+
+
+# ---------------- combined loss (weighted sum)
+def _weighted_sum(terms, normalization="softmax", reduction="none"):
+    return initialize_loss_criterion(
+        "weighted_sum_loss", {"reduction": reduction, "terms": terms}, "relative", normalization
+    )
+
+
+def test_weighted_sum_loss_value():
+    terms = [
+        {"loss_method": "soft_cross_entropy_loss", "weight": 1, "scale": 0.1},
+        {"loss_method": "wasserstein_loss", "weight": 3, "scale": 0.07},
+    ]
+    combined = _weighted_sum(terms)
+    expected = 0.25 * SoftCrossEntropyLoss("none")(Z, Q) / 0.1 + 0.75 * WassersteinLoss("none", "softmax")(Z, Q) / 0.07
+    assert torch.allclose(combined(Z, Q), expected)
+    assert torch.allclose(_weighted_sum(terms, reduction="mean")(Z, Q), expected.mean())
+    # entmax15 terms get the output normalization of the model, term loss_params are passed on
+    combined = _weighted_sum(
+        [
+            {"loss_method": "entmax15_fy_loss", "scale": 0.05},
+            {"loss_method": "mse_loss", "scale": 1.0, "loss_params": {"scale_factor": 100}},
+        ],
+        normalization="entmax15",
+    )
+    fy, mse = Entmax15FenchelYoungLoss("none")(Z, Q), AdjustedMSELoss("none", "entmax15", 100)(Z, Q)
+    expected = 0.5 * fy / 0.05 + 0.5 * mse
+    assert torch.allclose(combined(Z, Q), expected)
+
+
+def test_weighted_sum_loss_with_multi_cs_weight():
+    from pcs_transformer.utils.loss_utils import calc_mean_loss
+
+    combined = _weighted_sum(
+        [{"loss_method": "cosine_loss", "scale": 0.03}, {"loss_method": "rps_loss", "scale": 0.03}]
+    )
+    loss, _ = calc_mean_loss(Z, Q, combined, multi_cs_weight=4)
+    assert loss.ndim == 0 and torch.isfinite(loss)
+
+
+@pytest.mark.parametrize(
+    "terms, normalization",
+    [
+        ([{"loss_method": "rps_loss", "scale": 0.03}], "softmax"),  # 1 term
+        ([{"loss_method": "rps_loss"}, {"loss_method": "cosine_loss", "scale": 0.03}], "softmax"),  # no scale
+        (  # soft CE needs softmax
+            [{"loss_method": "soft_cross_entropy_loss", "scale": 0.1}, {"loss_method": "rps_loss", "scale": 0.03}],
+            "entmax15",
+        ),
+        (  # no CSD loss
+            [{"loss_method": "cross_entropy_loss", "scale": 1}, {"loss_method": "rps_loss", "scale": 0.03}],
+            "softmax",
+        ),
+        (  # unknown key
+            [{"loss_method": "rps_loss", "scale": 0.03, "factor": 2}, {"loss_method": "cosine_loss", "scale": 1}],
+            "softmax",
+        ),
+        ([{"loss_method": "rps_loss", "scale": -1}, {"loss_method": "cosine_loss", "scale": 1}], "softmax"),
+    ],
+)
+def test_weighted_sum_loss_rejects_invalid(terms, normalization):
+    with pytest.raises(ValueError):
+        _weighted_sum(terms, normalization)
+
+
+def test_weighted_sum_loss_only_for_csd_models():
+    with pytest.raises(ValueError):
+        initialize_loss_criterion(
+            "weighted_sum_loss",
+            {"terms": [{"loss_method": "rps_loss", "scale": 1}, {"loss_method": "cosine_loss", "scale": 1}]},
+            "dominant",
+        )

@@ -108,10 +108,31 @@ def load_n_parse_config(config_path: str) -> dict:
         config["loss"]["loss_percentile_excl_from_mean"] = (
             None if trim_percentile in (None, "None") else float(trim_percentile)
         )
+        resolve_multi_cs_weight(config)
 
     resolve_output_normalization(config)
 
     return config
+
+
+def resolve_multi_cs_weight(config: dict) -> None:
+    """Parse & check loss > multi_cs_weight in place: the loss weight of sequences w/ a multi-CS label relative to
+    single-CS ones (CSD models); w/ loss > multimodal_weighting gradual by the number of CSs (see
+    loss_utils.multi_cs_sample_weights()). Missing, null or "None": 1.0 = no weighting (also w/ multimodal_weighting),
+    as in all configs before the key existed.
+
+    Raises:
+        ValueError: weight <= 0, or weight != 1 for a non-CSD (relative) model (the other flavours have 1-CS labels)
+
+    Author: Ayla Schröder
+    """
+    weight = config["loss"].get("multi_cs_weight")
+    weight = 1.0 if weight in (None, "None") else float(weight)
+    if weight <= 0:
+        raise ValueError(f"loss > multi_cs_weight must be > 0, got {weight}")
+    if weight != 1 and config["model"].get("model_flavour") != "relative":
+        raise ValueError("loss > multi_cs_weight is only applicable to CSD (relative) models")
+    config["loss"]["multi_cs_weight"] = weight
 
 
 def resolve_output_normalization(config: dict) -> None:

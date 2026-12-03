@@ -510,152 +510,60 @@ class RPSLoss(nn.Module):
             return loss
 
 
-class WassersteinRootCosineLoss(nn.Module):
+class WeightedSumLoss(nn.Module):
     """
-    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Distance (squared Hellinger distance).
+    Weighted sum of several CSD losses (combined loss), all applied to the same logits w/ the same output normalization:
 
-    The final loss is computed as:
-        loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
-    Value ranges w/ C CSs: Wasserstein & RPS [0, C - 1], root cosine (squared Hellinger) [0, 1], JS divergence
-    [0, ln 2] - combi_factor is not the effective weight of the 2 terms.
+        loss = sum_i w_i * L_i / s_i,   w_i normalized to sum 1
+
+    The losses differ a lot in size (e.g. RPS ~0.02, soft cross entropy ~1), so every term is divided by its typical
+    size s_i (scale, e.g. its training loss at the best epoch of a single-loss model): then w_i is the actual share of
+    term i in the loss (w_i = w_j: equal contribution) & the sum is ~1 while every term is at its typical size.
+    Usually built from the config by loss_utils.initialize_loss_criterion() (loss_method "weighted_sum_loss").
+
     Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
-            None (no normalization, see the module docstring).
-        combi_factor (float, optional): Weight for Wasserstein loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Distance.
-            Defaults to 0.5.
+        losses (list[nn.Module]): the loss terms, each w/ reduction "none" (1 value per sequence)
+        weights (list[float]): weight per term (> 0), normalized to sum 1
+        scales (list[float]): typical size per term (> 0)
+        reduction (str): "none" (1 value per sequence), "mean" or "sum" across the sequences
+        names (list[str], optional): name per term, for printing. Defaults to the class names.
+
     Author:
         Ayla Schröder
     """
 
-    def __init__(
-        self,
-        reduction,
-        normalization,
-        combi_factor=0.5,
-        exponent=0.5,
-    ):
+    def __init__(self, losses, weights, scales, reduction, names=None):
         """Args: see the class docstring."""
         super().__init__()
+        if not (len(losses) == len(weights) == len(scales)) or len(losses) < 2:
+            raise ValueError("WeightedSumLoss needs >= 2 terms w/ 1 weight & 1 scale each")
+        if any(w <= 0 for w in weights) or any(s <= 0 for s in scales):
+            raise ValueError(f"weights & scales must be > 0, got {weights} & {scales}")
+        if any(getattr(loss, "reduction", "none") != "none" for loss in losses):
+            raise ValueError("the terms of WeightedSumLoss need reduction 'none'")
+        _reduce(torch.zeros(1), reduction)  # validates the reduction
+        self.losses = nn.ModuleList(losses)
+        total = float(sum(weights))
+        self.weights = [float(w) / total for w in weights]
+        self.scales = [float(s) for s in scales]
+        self.names = list(names) if names is not None else [type(loss).__name__ for loss in losses]
         self.reduction = reduction
-        self.combi_factor = combi_factor
 
-        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
-        self.root_cosine_loss = RootCosineDistance(
-            reduction=self.reduction, normalization=normalization, exponent=exponent
-        )
+    def extra_repr(self):
+        """the terms w/ their normalized weights & scales"""
+        return ", ".join(f"{n}: w={w:.3g}, s={s:.3g}" for n, w, s in zip(self.names, self.weights, self.scales))
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted Wasserstein + Root Cosine Distance loss.
-
         Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
+            y_pred (torch.Tensor): logits, shape (N, C)
+            y_true (torch.Tensor): target distributions, shape (N, C)
+
         Returns:
-            torch.Tensor: Scalar composite loss.
+            torch.Tensor: loss, reduced as defined by `reduction`
         """
-        loss_wass = self.wasserstein_loss(y_pred, y_true)
-        loss_rcos = self.root_cosine_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_rcos
-
-        return combi_loss
-
-
-class RPS_RootCosineLoss(nn.Module):
-    """
-    A composite loss combining RPS and Root Cosine Distance (squared Hellinger distance).
-
-    The final loss is computed as:
-        loss = combi_factor * RPS + (1 - combi_factor) * RootCosine
-    Value ranges w/ C CSs: Wasserstein & RPS [0, C - 1], root cosine (squared Hellinger) [0, 1], JS divergence
-    [0, ln 2] - combi_factor is not the effective weight of the 2 terms.
-    Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
-            None (no normalization, see the module docstring).
-        combi_factor (float, optional): Weight for RPS loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Distance.
-            Defaults to 0.5.
-    Author:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction, normalization, combi_factor=0.5, exponent=0.5):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.combi_factor = combi_factor
-
-        self.rps_loss = RPSLoss(reduction=self.reduction, normalization=normalization)
-        self.root_cosine_loss = RootCosineDistance(
-            reduction=self.reduction, normalization=normalization, exponent=exponent
-        )
-
-    def forward(self, y_pred, y_true):
-        """
-        Computes the weighted RPS + Root Cosine Distance loss.
-
-        Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
-        Returns:
-            torch.Tensor: Scalar composite loss.
-        """
-        loss_rps = self.rps_loss(y_pred, y_true)
-        loss_rcos = self.root_cosine_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_rps + (1 - self.combi_factor) * loss_rcos
-
-        return combi_loss
-
-
-class Wasserstein_JSDivergenceLoss(nn.Module):
-    """
-    A composite loss combining Wasserstein Loss (EMD) and Jensen-Shannon Divergence.
-
-    The final loss is computed as:
-        loss = combi_factor * Wasserstein + (1 - combi_factor) * JSDivergence
-    Value ranges w/ C CSs: Wasserstein & RPS [0, C - 1], root cosine (squared Hellinger) [0, 1], JS divergence
-    [0, ln 2] - combi_factor is not the effective weight of the 2 terms.
-    Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
-            None (no normalization, see the module docstring).
-        combi_factor (float, optional): Weight for Wasserstein loss.
-            Must be in [0, 1]. Defaults to 0.5.
-    Author:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction, normalization, combi_factor=0.5):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.combi_factor = combi_factor
-
-        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
-        self.js_divergence_loss = JSDivergenceLoss(reduction=self.reduction, normalization=normalization)
-
-    def forward(self, y_pred, y_true):
-        """
-        Computes the weighted Wasserstein + JSDivergence loss.
-
-        Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
-        Returns:
-            torch.Tensor: Scalar composite loss.
-        """
-        loss_wass = self.wasserstein_loss(y_pred, y_true)
-        loss_jsd = self.js_divergence_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_jsd
-        return combi_loss
+        loss = sum(w * loss_fn(y_pred, y_true) / s for loss_fn, w, s in zip(self.losses, self.weights, self.scales))
+        return _reduce(loss, self.reduction)
 
 
 def _tsallis15_entropy(p: torch.Tensor) -> torch.Tensor:

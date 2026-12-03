@@ -95,6 +95,10 @@ The model always returns logits. For CSD models, `model > output_normalization` 
 is the one normalization logits -> probabilities used by the loss, the validation metrics, inference & calibration
 (`model/output_normalization.py`). Dominant CS models: the MCC on the validation set, CSD models: the loss-independent score
 `val_rps_macro` = 1/2 · (RPS on single-CS + RPS on multi-CS peptides) controls early stopping & ReduceLROnPlateau.
+CSD models can up-weight peptides w/ a multi-CS label in the loss: `loss > multi_cs_weight` (weighted mean, 1 = none),
+for all multi-CS labels alike or, w/ `loss > multimodal_weighting: True`, gradually: `multi_cs_weight * (number of CSs -
+1)`. Combined losses: `loss_method: "weighted_sum_loss"` w/ a list of terms (loss, weight, typical size), see
+`utils/loss_utils.weighted_sum_loss_criterion()`.
 
 Each run writes to its output dir: the parsed config incl. runtime parameters (`config_updated.yaml`, e.g. the learned
 alphabet), checkpoints, the best model state & its metrics, and the known PID / RID mappings needed for calibration.

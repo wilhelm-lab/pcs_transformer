@@ -70,3 +70,28 @@ def test_resolve_output_normalization(config, expected):
 def test_resolve_output_normalization_conflicts(config):
     with pytest.raises(ValueError):
         resolve_output_normalization(config)
+
+
+# ---------------- loss > multi_cs_weight (config)
+@pytest.mark.parametrize("value, expected", [(None, 1.0), ("None", 1.0), (4, 4.0), ("2.5", 2.5)])
+def test_resolve_multi_cs_weight(value, expected):
+    from pcs_transformer.utils.config_utils import resolve_multi_cs_weight
+
+    config = _config("relative")
+    if value is not None:
+        config["loss"]["multi_cs_weight"] = value
+    resolve_multi_cs_weight(config)
+    assert config["loss"]["multi_cs_weight"] == expected
+
+
+@pytest.mark.parametrize(
+    "flavour, weight, multimodal",
+    [("relative", 0, False), ("dominant", 2, False), ("dominant", 2, True)],
+)
+def test_resolve_multi_cs_weight_rejects(flavour, weight, multimodal):
+    from pcs_transformer.utils.config_utils import resolve_multi_cs_weight
+
+    config = _config(flavour)
+    config["loss"].update(multi_cs_weight=weight, multimodal_weighting=multimodal)
+    with pytest.raises(ValueError):
+        resolve_multi_cs_weight(config)

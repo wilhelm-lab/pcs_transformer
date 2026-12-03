@@ -535,6 +535,7 @@ def train_one_epoch(
     train_step_count_start=0,
     return_trimmed=False,
     warmup=None,
+    multi_cs_weight=1.0,
 ):
     """Train the model for one epoch
 
@@ -546,13 +547,16 @@ def train_one_epoch(
         criterion (torch.nn.Module): loss criterion to be used
         loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
             calculation (loss trimming)
-        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        multimodal_weighting (bool): gradual weighting by the number of CSs (multi_cs_weight * (number of CSs - 1)),
+            see loss_utils.multi_cs_sample_weights()
         scheduler: learning rate scheduler (stepped per batch, except ReduceLROnPlateau)
         training_kwargs (dict): training section of the config
         device (torch.device): device to be used
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
         return_trimmed (bool, optional): whether to return the trimmed samples. Defaults to False.
         warmup (LinearWarmup, optional): LR warmup, the LR scheduler isn't stepped while it's active. Defaults to None.
+        multi_cs_weight (float, optional): loss weight of multi-CS (w/ multimodal_weighting: 2-CS) samples, see
+            loss_utils.multi_cs_sample_weights(). Defaults to 1.0 (no weighting).
     Returns:
         float: sum of training losses for the epoch
         int: updated training step count
@@ -591,6 +595,7 @@ def train_one_epoch(
             multimodal_weighting=multimodal_weighting,
             return_trimmed=return_trimmed,
             sample_sequences=train_seq,
+            multi_cs_weight=multi_cs_weight,
         )
         trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
@@ -646,6 +651,7 @@ def validate_one_epoch(
     num_charges: int,
     csd_eval_metrics: bool = True,
     return_trimmed: bool = False,
+    multi_cs_weight: float = 1.0,
 ) -> tuple[dict, dict | None]:
     """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
 
@@ -660,7 +666,8 @@ def validate_one_epoch(
         criterion (torch.nn.Module): loss criterion to be used
         loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
             calculation (loss trimming)
-        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        multimodal_weighting (bool): gradual weighting by the number of CSs (multi_cs_weight * (number of CSs - 1)),
+            see loss_utils.multi_cs_sample_weights()
         device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
         csd_eval_metrics (bool): whether to compute the fixed set of sequence-wise CSD evaluation metrics
@@ -668,9 +675,11 @@ def validate_one_epoch(
             output normalization of the model) & the loss-independent monitor score (csd_monitor_score()); only
             meaningful for CSD (relative) models
         return_trimmed (bool): whether to return trimmed samples
+        multi_cs_weight (float): loss weight of multi-CS (w/ multimodal_weighting: 2-CS) samples, see
+            loss_utils.multi_cs_sample_weights(); only for the loss, not for the metrics & the monitor score
     Returns:
         dict: across the whole validation set
-            val_loss: mean loss (w/ trimming & multimodal weighting, as in training)
+            val_loss: mean loss (w/ trimming & sample weighting, as in training)
             val_loss_untrimmed: mean loss w/o trimming (= val_loss if there is no trimming)
             dom_cs_mcc: MCC of the dominant CS (argmax of label vs. argmax of prediction), no trimming, no weighting
             w/ csd_eval_metrics: val_{metric}_{single_cs|multi_cs} (means, see evaluation_utils.eval_metric_means())
@@ -713,12 +722,17 @@ def validate_one_epoch(
             multimodal_weighting=multimodal_weighting,
             return_trimmed=return_trimmed,
             sample_sequences=torch.cat(sequences).to(device) if return_trimmed else None,
+            multi_cs_weight=multi_cs_weight,
         )
         if loss_percentile_excl_from_mean is None:
             val_loss_untrimmed = val_loss
         else:
             val_loss_untrimmed, _ = calc_mean_loss(
-                prediction=prediction, label=label, criterion=criterion, multimodal_weighting=multimodal_weighting
+                prediction=prediction,
+                label=label,
+                criterion=criterion,
+                multimodal_weighting=multimodal_weighting,
+                multi_cs_weight=multi_cs_weight,
             )
 
         metrics = {

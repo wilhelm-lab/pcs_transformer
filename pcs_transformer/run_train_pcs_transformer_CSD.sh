@@ -107,10 +107,15 @@ loss:
         reduction: "none"
         # the following params are only relevant for some tested losses
         #scale_factor: 100
-        #combi_factor: 0.5
+        # combined loss (loss_method: "weighted_sum_loss"): sum_i w_i * L_i / scale_i, weights normalized to sum 1;
+        # scale = typical size of the loss (see loss_utils.weighted_sum_loss_criterion()), all terms share the output normalization
+        #terms:
+        #    - {loss_method: "soft_cross_entropy_loss", weight: 1, scale: 0.10}
+        #    - {loss_method: "wasserstein_loss", weight: 1, scale: 0.072}
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
     return_trimmed: False   # saves the trimmed training samples per epoch
-    multimodal_weighting: False  #True   # only relevant & applicable for CSD case
+    multi_cs_weight: 1   # CSD only: loss weight of sequences w/ a multi-CS label relative to single-CS ones (weighted mean); 1 = none (also w/ multimodal_weighting). Multi-CS share of the loss (combi40 training data, 23 % multi-CS): 2 -> 37 %, 3.4 -> 50 %, 4 -> 54 %, 8 -> 70 %
+    multimodal_weighting: False   # CSD only, gradual: labels w/ n CSs get multi_cs_weight * (n - 1) (2 CSs: w, 3 CSs: 2w, 4 CSs: 3w, ...; single-CS: 1). Multi-CS share of the loss (combi40: 21.5 % 2-CS, 1.1 % 3-CS labels): w = 2 -> 38 %, 3.2 -> 50 %, 4 -> 55 %, 8 -> 71 %
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100
