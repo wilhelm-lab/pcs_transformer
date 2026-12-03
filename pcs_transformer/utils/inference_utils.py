@@ -43,6 +43,30 @@ from .training_utils import metadata_tensor_collector
 PREDICTIONS_FILENAME = "predictions_post_pid_calibration.parquet"
 
 
+def dataset_num_proc(num_proc: int | None = None) -> int:
+    """Worker processes for encoding an inference / calibration dataset (dlomix `num_proc`).
+
+    dlomix's default (-1) uses all CPUs of the machine (multiprocessing.cpu_count()), ignoring SLURM / cgroup CPU
+    allocations, & forks that many copies of the calling process.
+
+    Args:
+        num_proc (int, optional): explicit number of processes. Defaults to None: the CPUs this process may run on
+            (os.sched_getaffinity(), e.g. the CPUs of a SLURM job).
+
+    Returns:
+        int: number of processes, >= 1.
+
+    Author: Ayla Schröder
+    """
+    if num_proc is not None:
+        if num_proc < 1:
+            raise ValueError(f"num_proc must be >= 1 or None, got {num_proc}")
+        return num_proc
+    if hasattr(os, "sched_getaffinity"):
+        return max(1, len(os.sched_getaffinity(0)))
+    return max(1, os.cpu_count() or 1)
+
+
 @contextmanager
 def _hf_offline_and_quiet():
     """Temporarily put HF `datasets` into offline mode and hide its progress bars.
@@ -232,7 +256,11 @@ def model_inference(
 
 
 def load_inference_dataset(
-    config: dict, data_source: str | Path, columns_to_keep: Iterable[str], batch_size: int = 4096
+    config: dict,
+    data_source: str | Path,
+    columns_to_keep: Iterable[str],
+    batch_size: int = 4096,
+    num_proc: int | None = None,
 ) -> ChargeStateDataset:
     """Encode a parquet file (w/ the sequence, label & metadata columns of the config) for inference, e.g. val data.
 
@@ -241,6 +269,8 @@ def load_inference_dataset(
         data_source (str | Path): parquet file.
         columns_to_keep (Iterable[str]): columns of the file to add to the predictions (see predict_dataset()).
         batch_size (int, optional): inference batch size. Defaults to 4096.
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()).
 
     Returns:
         ChargeStateDataset: the encoded data in the test split
@@ -251,6 +281,7 @@ def load_inference_dataset(
         test_data_source=str(data_source),
         dataset_columns_to_keep=list(columns_to_keep),
         **{**dataset_kwargs_from_config(config), "batch_size": batch_size},
+        num_proc=dataset_num_proc(num_proc),
     )
 
 
@@ -298,12 +329,13 @@ def predict_parquet(
     columns_to_keep: Iterable[str],
     batch_size: int = 4096,
     meta_embeddings: dict | None = None,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Predict all sequences of a parquet file: load_inference_dataset() + predict_dataset().
 
     Author: Ayla Schröder
     """
-    dataset = load_inference_dataset(config, data_source, columns_to_keep, batch_size)
+    dataset = load_inference_dataset(config, data_source, columns_to_keep, batch_size, num_proc=num_proc)
     return predict_dataset(model, config, dataset, columns_to_keep, meta_embeddings)
 
 
@@ -317,6 +349,7 @@ def _infer_group(
     inference_batch_size: int,
     best_rid: int | None = None,
     calibration_index: pd.Index | None = None,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID (& RID).
 
@@ -333,6 +366,8 @@ def _infer_group(
             None.
         calibration_index (pd.Index, optional): index (in group_df) of the calibration peptides, marked in the
             column calibration_peptide. Defaults to None (column not added).
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()).
 
     Returns:
         pd.DataFrame: final per-sequence table of the group, see run_inference().
@@ -374,6 +409,7 @@ def _infer_group(
         alphabet=dataset_kwargs["alphabet"],
         model_features=dataset_kwargs["model_features"],
         dataset_columns_to_keep=list(dataset_columns_to_keep),  # copy
+        num_proc=dataset_num_proc(num_proc),
     )
 
     device = next(model.parameters()).device
@@ -432,6 +468,7 @@ def _process_groups(
     n_calibration_peptides: int = 1000,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
+    num_proc: int | None = None,
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID (& RID) calibration & inference for a list of groups, one after the other, on the device of `model`.
 
@@ -447,7 +484,7 @@ def _process_groups(
             calibrate_rid.
         pids_known_to_model_map, criterion, random_state, calibration_batch_size, inference_batch_size,
         keep_intermediates, calibrate_rid, n_calibration_peptides, calibration_peptide_selection,
-        selection_metric: see run_inference().
+        selection_metric, num_proc: see run_inference().
 
     Returns:
         list[tuple[int, pd.DataFrame]]: (position of the group, per-sequence table of the group, see _infer_group())
@@ -465,6 +502,7 @@ def _process_groups(
         n_calibration_peptides=n_calibration_peptides,
         calibration_peptide_selection=calibration_peptide_selection,
         selection_metric=selection_metric,
+        num_proc=num_proc,
     )
     results = []
     for group_pos, group_name, group_df in jobs:
@@ -516,6 +554,7 @@ def _process_groups(
                     inference_batch_size=inference_batch_size,
                     best_rid=best_rid,
                     calibration_index=calibration_df.index,
+                    num_proc=num_proc,
                 ),
             )
         )
@@ -567,6 +606,7 @@ def run_inference(
     n_calibration_peptides: int = 1000,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """PID (& RID) calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
@@ -626,6 +666,8 @@ def run_inference(
             select_calibration_peptides(). Defaults to "random".
         selection_metric (str, optional): "mean_loss" or "mcc" on the calibration peptides, see
             select_best_candidate(). Defaults to "mean_loss".
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()), per worker.
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
@@ -721,6 +763,7 @@ def run_inference(
             n_calibration_peptides=n_calibration_peptides,
             calibration_peptide_selection=calibration_peptide_selection,
             selection_metric=selection_metric,
+            num_proc=num_proc,
         )
 
         n_workers = 1

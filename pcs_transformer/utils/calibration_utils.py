@@ -134,6 +134,7 @@ def predict_metadata_candidates(
     batch_size: int = 8192,
     tmp_dir: Path | None = None,
     columns_to_keep: Sequence[str] = (),
+    num_proc: int | None = None,
 ) -> tuple[torch.Tensor, dict]:
     """Predictions of every peptide of orig_df w/ every metadata candidate (forward only, frozen model).
 
@@ -157,6 +158,8 @@ def predict_metadata_candidates(
             temporary directory that is deleted afterwards.
         columns_to_keep (Sequence[str], optional): columns of orig_df that are returned in dataset order (e.g. to
             align the predictions w/ the input). Defaults to ().
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see inference_utils.dataset_num_proc()).
 
     Returns:
         tuple[torch.Tensor, dict]:
@@ -165,6 +168,9 @@ def predict_metadata_candidates(
 
     Author: Ayla Schröder
     """
+    # inference_utils imports this module, so a module-level import would be circular
+    from .inference_utils import dataset_num_proc
+
     dataset_kwargs = dataset_kwargs_from_config(config)
     seq_column, label_column = dataset_kwargs["sequence_column"], dataset_kwargs["label_column"]
     features = _categorical_features(config)
@@ -215,6 +221,7 @@ def predict_metadata_candidates(
             alphabet=dataset_kwargs["alphabet"],
             model_features=dataset_kwargs["model_features"],
             dataset_columns_to_keep=[f"_kept_{col}" for col in columns_to_keep],
+            num_proc=dataset_num_proc(num_proc),
         )
         kept = {col: np.asarray(encoded_dataset["test"][f"_kept_{col}"]) for col in columns_to_keep}
 
@@ -455,6 +462,7 @@ def _calibrate(
     save_intermediates: bool,
     criterion: torch.nn.Module | None,
     selection_metric: str,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Shared part of pid_calibration() & rid_calibration(): calibration peptides -> scores of every candidate.
 
@@ -491,6 +499,7 @@ def _calibrate(
         batch_size=calibration_batch_size,
         tmp_dir=calibr_data_dir,
         columns_to_keep=[f"orig_{c}" for c in kept_columns[:3]] + kept_columns[3:],
+        num_proc=num_proc,
     )
     label_column = dataset_kwargs_from_config(config)["label_column"]
     criterion = criterion if criterion is not None else default_criterion(config)
@@ -536,6 +545,7 @@ def pid_calibration(
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     return_scores: bool = False,
+    num_proc: int | None = None,
 ) -> tuple[int, str] | tuple[int, str, pd.DataFrame]:
     """Calibrate the best-matching PID (project) for a dataset whose true PXD_id is unknown to the model.
 
@@ -577,6 +587,8 @@ def pid_calibration(
         calibration_peptide_selection (str, optional): see select_calibration_peptides(). Defaults to "random".
         selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
         return_scores (bool, optional): additionally return the score table of all candidates. Defaults to False.
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see inference_utils.dataset_num_proc()).
 
     Returns:
         tuple[int, str]: (best_pid, best_pxd_id) - the PXD_id_int_categ / PXD_id combination that
@@ -624,6 +636,7 @@ def pid_calibration(
         save_intermediates,
         criterion,
         selection_metric,
+        num_proc=num_proc,
     )
     best_row = scores[scores.best].iloc[0]
     best = (best_row["inference_pid"], best_row["inference_pxd_id"])
@@ -645,6 +658,7 @@ def rid_calibration(
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     return_scores: bool = False,
+    num_proc: int | None = None,
 ) -> int | tuple[int, pd.DataFrame]:
     """Calibrate the best-matching RID (raw file known to the model) for a dataset whose raw file is unknown.
 
@@ -663,6 +677,8 @@ def rid_calibration(
             rid_calibr_preds_avg.parquet, see pid_calibration(). Defaults to False.
         return_scores (bool, optional): additionally return the score table of all candidates (1 row per
             candidate RID: inference_pid, inference_rid, mean_loss, median_loss, mcc, best). Defaults to False.
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see inference_utils.dataset_num_proc()).
 
     Returns:
         int: the best raw_file_int_categ (w/ return_scores additionally the score table)
@@ -698,6 +714,7 @@ def rid_calibration(
         save_intermediates,
         criterion,
         selection_metric,
+        num_proc=num_proc,
     )
     best_rid = int(scores.loc[scores.best, "inference_rid"].iloc[0])
     return (best_rid, scores) if return_scores else best_rid
