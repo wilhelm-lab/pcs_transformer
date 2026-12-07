@@ -134,7 +134,7 @@ pytest tests
 ```
 
 Losses, output normalization & config resolution, evaluation metrics, validation. `tests/test_trained_models.py` checks
-that the trained models of the publication still load & run; it is skipped where their folder isn't available (outside
+that the trained models of the publication load & run; it is skipped where their folder isn't available (outside
 the cluster).
 
 ## Repository structure

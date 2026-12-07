@@ -17,7 +17,6 @@ from pcs_transformer.utils.custom_losses import (
     WassersteinLoss,
 )
 from pcs_transformer.utils.evaluation_utils import hellinger_distance, ranked_probability_score, wasserstein_1
-from pcs_transformer.utils.loss_utils import available_losses
 
 torch.manual_seed(0)
 Z = torch.randn(64, 6, dtype=torch.float64) * 2  # logits
@@ -71,7 +70,7 @@ def test_mse_mae_values_upscaling_and_no_masking():
         AdjustedMSELoss("none", "softmax", masking=True)
 
 
-# ---------------- cosine, soft CE, removed losses
+# ---------------- cosine, soft CE
 def test_cosine_uses_normalization():
     perfect = torch.log(torch.tensor([[1e-12, 0.7, 0.3, 1e-12, 1e-12, 1e-12]], dtype=torch.float64))
     q = torch.tensor([[0, 0.7, 0.3, 0, 0, 0]], dtype=torch.float64)
@@ -80,14 +79,12 @@ def test_cosine_uses_normalization():
     assert torch.allclose(cos(Z, Q), cos(Z + 10, Q))  # invariant to shifting all logits
 
 
-def test_soft_ce_is_kl_plus_label_entropy_and_kl_losses_removed():
+def test_soft_ce_is_kl_plus_label_entropy():
     ce = SoftCrossEntropyLoss("none")(Z, Q)
     log_q = torch.log(Q.clamp_min(1e-300))
     kl = (Q * (log_q - F.log_softmax(Z, -1))).where(Q > 0, 0.0).sum(-1)
     entropy = -(Q * log_q).where(Q > 0, 0.0).sum(-1)
     assert torch.allclose(ce, kl + entropy)
-    for name in ("kl_div_loss", "kl_mse_loss", "kl_root_cos_loss"):
-        assert name not in available_losses
 
 
 # ---------------- losses on probabilities = the evaluation metrics
@@ -127,8 +124,11 @@ def test_initialize_loss_criterion_accepts_matches():
     initialize_loss_criterion("soft_cross_entropy_loss", {"reduction": "none"}, "relative", "softmax")
     # identical normalization in loss_params (legacy alias "entmax") is tolerated
     initialize_loss_criterion("rps_loss", {"reduction": "none", "normalization": "entmax"}, "relative", "entmax15")
+
+
+def test_initialize_loss_criterion_rejects_unknown_losses():
     with pytest.raises(NotImplementedError):
-        initialize_loss_criterion("kl_div_loss", {"reduction": "none"}, "relative", "softmax")
+        initialize_loss_criterion("unknown_loss", {"reduction": "none"}, "relative", "softmax")
 
 
 # ---------------- multi-CS weighting (calc_mean_loss)

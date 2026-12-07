@@ -1,5 +1,5 @@
-"""Backward compatibility: the trained (dominant CS) models of the publication still load & run. Only on the cluster
-(skipped if the model folder isn't available)."""
+"""The trained (dominant CS) models of the publication load & run w/ the current code. Only on the cluster (skipped if
+the model folder isn't available)."""
 
 import copy
 from pathlib import Path

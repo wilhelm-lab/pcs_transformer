@@ -70,7 +70,7 @@ def split_off_too_long_peptides(orig_df: pd.DataFrame, config: dict) -> tuple[pd
 
 def select_calibration_peptides(
     orig_df: pd.DataFrame,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
     random_state: int = 42,
 ) -> pd.DataFrame:
@@ -79,7 +79,7 @@ def select_calibration_peptides(
     Args:
         orig_df (pd.DataFrame): peptides & labels of the dataset.
         n_calibration_peptides (int, optional): number of calibration peptides; datasets w/ at most this many
-            peptides are used completely. Defaults to 1000.
+            peptides are used completely. Defaults to 500.
         calibration_peptide_selection (str, optional): "random" (random subset, `random_state`) or "top_andromeda"
             (the peptides w/ the highest min_andromeda_score; not recommended: biased, e.g. towards 2+ & longer
             peptides, so the calibration doesn't fit the other peptides). Defaults to "random".
@@ -541,7 +541,7 @@ def pid_calibration(
     calibration_batch_size: int = 8192,
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     return_scores: bool = False,
@@ -583,7 +583,7 @@ def pid_calibration(
             only enable this for debugging/inspecting individual candidates. Defaults to False.
         criterion (torch.nn.Module, optional): loss with reduction="none", for the per-candidate loss (used for
             the selection by default). Defaults to None: built from the config's loss section, like during training.
-        n_calibration_peptides (int, optional): see select_calibration_peptides(). Defaults to 1000.
+        n_calibration_peptides (int, optional): see select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): see select_calibration_peptides(). Defaults to "random".
         selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
         return_scores (bool, optional): additionally return the score table of all candidates. Defaults to False.
@@ -654,7 +654,7 @@ def rid_calibration(
     calibration_batch_size: int = 8192,
     save_intermediates: bool = False,
     criterion: torch.nn.Module | None = None,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     return_scores: bool = False,

@@ -13,9 +13,9 @@ import torch
 from ..model.pcs_transformer_encoder import PrecursorChargeStateTransformerEncoder
 from .config_utils import load_n_parse_config, model_kwargs_from_config
 
-# layers renamed w/o changing them (old name -> current name), so models trained before the renaming still load
+# state dict key prefixes of models trained w/ an earlier name of a layer -> its current name (same layer)
 _RENAMED_STATE_DICT_PREFIXES = {
-    # renamed in "Cleanup, streamlining, critical reflection (#23)": the scalar metadata layers are plain nn.Linear
+    # scalar metadata layers (plain nn.Linear)
     "metadata_scalar_sinusoidal_encoding_layers.": "metadata_scalar_encoding_layers.",
 }
 

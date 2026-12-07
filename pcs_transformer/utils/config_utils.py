@@ -66,10 +66,10 @@ def load_n_parse_config(config_path: str) -> dict:
             "PID calibration and inference are not) - not usable yet."
         )
 
-    # trained configs (config_updated.yaml) may still log legacy_architecture: false; models trained w/ the legacy
-    # architecture (before the padding mask was introduced) are no longer supported
+    # legacy_architecture: true = model w/o padding mask, which can't be loaded; config_updated.yaml files may contain
+    # legacy_architecture: false
     if config["model"].pop("legacy_architecture", False):
-        raise ValueError(f"{config_path}: models w/ legacy_architecture are no longer supported, retrain the model")
+        raise ValueError(f"{config_path}: models w/ legacy_architecture can't be loaded, retrain the model")
 
     # adjust & update / typecast config parameters
     if config["shared_of_data_n_training"]["model_features"] == "None":
@@ -100,8 +100,7 @@ def load_n_parse_config(config_path: str) -> dict:
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
 
-    # older configs (e.g. before per-loss-method params were introduced) have no top-level
-    # "loss" section at all
+    # configs w/o a top-level "loss" section: nothing to parse
     if "loss" in config:
         # no trimming: key missing, null or "None"
         trim_percentile = config["loss"].get("loss_percentile_excl_from_mean")

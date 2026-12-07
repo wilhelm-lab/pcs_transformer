@@ -59,7 +59,7 @@ general:
     #processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PIDRID_len40   # PID & RID
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
-    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID as metadata (RID adds little, Fig3; PID & RID: see the commented settings). Combi of 40 biggest projects (of 46). Architecture B: d_model 64, 4 heads (16 dims each), ff_dim 256 (vs. 16 heads, ff_dim 32)."
+    notes: "data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID as metadata (RID adds little; PID & RID: see the commented settings). Combi of 40 biggest projects (of 46). Architecture B: d_model 64, 4 heads (16 dims each), ff_dim 256 (vs. 16 heads, ff_dim 32)."
     entity: "csd_pred"
     name: $SPEC_ID
 data:

@@ -465,7 +465,7 @@ def _process_groups(
     keep_intermediates: bool = False,
     known_rid_map: pd.DataFrame | None = None,
     calibrate_rid: bool = False,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     num_proc: int | None = None,
@@ -603,7 +603,7 @@ def run_inference(
     min_groups_per_worker: int = 4,
     project_mean_rid: bool = False,
     calibrate_rid: bool = False,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
     selection_metric: str = "mean_loss",
     num_proc: int | None = None,
@@ -661,7 +661,7 @@ def run_inference(
         calibrate_rid (bool, optional): model w/ RID: after the PID calibration, calibrate the RID among the
             known raw files of the calibrated project (see load_known_rid_map()). Defaults to False.
         n_calibration_peptides (int, optional): number of calibration peptides per group, see
-            select_calibration_peptides(). Defaults to 1000.
+            select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): "random" (random_state) or "top_andromeda", see
             select_calibration_peptides(). Defaults to "random".
         selection_metric (str, optional): "mean_loss" or "mcc" on the calibration peptides, see
