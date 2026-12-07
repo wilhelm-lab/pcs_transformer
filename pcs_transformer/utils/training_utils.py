@@ -50,7 +50,7 @@ def set_seed(seed: int) -> None:
     torch.use_deterministic_algorithms(True)
 
 
-def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
+def save_checkpoint(path: Path, model, optimizer, scheduler, epoch, resume_state: dict | None = None):
     """save training checkpoint
     Args:
         path (Path): path to save the checkpoint
@@ -58,10 +58,14 @@ def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
         optimizer: optimizer to save
         scheduler: scheduler to save
         epoch: current epoch number
+        resume_state (dict, optional): further training state needed to resume the training exactly (early stopper,
+            LR warmup, training step count & the eval metrics of the epochs so far, see restore_training_state()).
+            Defaults to None (not saved).
     """
     torch.save(
         {
             "epoch": epoch,
+            "resume_state": resume_state,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict() if scheduler else None,
@@ -142,6 +146,36 @@ class EarlyStopper:
             return value < reference - min_delta * abs(reference)
         return value > reference + min_delta * abs(reference)
 
+    def state_dict(self) -> dict:
+        """state of the early stopper w/o the best model state (that is in checkpoint_best_model.pt)"""
+        return {
+            "best_value": self.best_value,
+            "value_at_last_improvement": self.value_at_last_improvement,
+            "epochs_wo_improvement": self.epochs_wo_improvement,
+        }
+
+    def load_state_dict(self, state: dict):
+        """restore the state of state_dict()"""
+        self.best_value = state["best_value"]
+        self.value_at_last_improvement = state["value_at_last_improvement"]
+        self.epochs_wo_improvement = state["epochs_wo_improvement"]
+
+    def update(self, validation_metric: float) -> tuple[bool, bool]:
+        """update the state w/ the validation metric of 1 epoch (see early_stop())
+
+        Returns:
+            tuple[bool, bool]: (new best value, training should be stopped)
+        """
+        is_best = self._better(validation_metric, self.best_value)
+        if is_best:
+            self.best_value = validation_metric
+        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
+            self.value_at_last_improvement = validation_metric
+            self.epochs_wo_improvement = 0
+            return is_best, False
+        self.epochs_wo_improvement += 1
+        return is_best, self.epochs_wo_improvement >= self.patience
+
     def early_stop(self, validation_metric, model, optimizer, scheduler, epoch, path: Path) -> bool:
         """Check if the validation metric has improved and update the model state accordingly
 
@@ -157,8 +191,8 @@ class EarlyStopper:
             bool: True if training should be stopped, False otherwise
         """
 
-        if self._better(validation_metric, self.best_value):
-            self.best_value = validation_metric
+        is_best, stop = self.update(validation_metric)
+        if is_best:
             # state_dict() only holds references to the live weights, a copy is needed to keep the current states w/o
             # them being updated
             self.best_model_state = copy.deepcopy(model.state_dict())
@@ -170,14 +204,94 @@ class EarlyStopper:
                 scheduler=scheduler,
                 epoch=epoch,
             )
+        return stop
 
-        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
-            self.value_at_last_improvement = validation_metric
-            self.epochs_wo_improvement = 0
-            return False
 
-        self.epochs_wo_improvement += 1
-        return self.epochs_wo_improvement >= self.patience
+def restore_training_state(
+    output_dir: Path,
+    model,
+    optimizer,
+    scheduler,
+    warmup,
+    early_stopper: EarlyStopper,
+    steps_per_epoch: int,
+    monitored_metric: str,
+    history: list[dict] | None = None,
+    validate_fn=None,
+) -> tuple[int, list[dict], int]:
+    """Resume a training from output_dir/checkpoint.pt (rolling checkpoint of the last finished epoch): restores model,
+    optimizer, LR scheduler & RNG states, the LR warmup, the early stopper (incl. the best model state of
+    checkpoint_best_model.pt) & the eval metrics of the finished epochs.
+
+    Checkpoints w/ a resume_state (see save_checkpoint()) are restored exactly. Older checkpoints w/o it:
+    - early stopper & eval metrics: replayed from history (the per-epoch eval metrics, e.g. from W&B), if it covers
+      every finished epoch; otherwise approximated: best value = validate_fn() on the best model state, patience counter
+      = epochs since the best epoch, the next patience reset needs min_delta improvement over the best value (slightly
+      stricter than w/o crash, if the best epoch didn't reset the patience); eval metrics of the finished epochs: empty.
+    - LR warmup: steps done = finished epochs x steps_per_epoch; training step count: unknown, 0.
+
+    Args:
+        output_dir (Path): output dir of the training to resume
+        model, optimizer, scheduler: initialized, as at the start of the training
+        warmup (LinearWarmup | None): initialized LR warmup
+        early_stopper (EarlyStopper): initialized early stopper
+        steps_per_epoch (int): number of training batches per epoch
+        monitored_metric (str): key of the metric monitored by the early stopper
+        history (list[dict], optional): per-epoch eval metrics (key "epoch") of the training so far. Defaults to None.
+        validate_fn (callable, optional): returns the monitored metric of the current model state (fallback w/o
+            history). Defaults to None.
+
+    Returns:
+        tuple[int, list[dict], int]: epoch to start from, eval metrics of the finished epochs, training step count
+
+    Author: Ayla Schröder
+    """
+    output_dir = Path(output_dir)
+    epoch = load_checkpoint(output_dir / "checkpoint.pt", model, optimizer, scheduler)
+    resume_state = torch.load(output_dir / "checkpoint.pt", map_location="cpu", weights_only=False).get("resume_state")
+    best_path = output_dir / "checkpoint_best_model.pt"
+    best = torch.load(best_path, map_location="cpu", weights_only=False) if best_path.exists() else None
+    if best is not None:
+        early_stopper.best_model_state = best["model_state"]
+
+    if resume_state is not None:  # exact
+        early_stopper.load_state_dict(resume_state["early_stopper"])
+        if warmup is not None:
+            warmup.steps_done = resume_state["warmup_steps_done"]
+        print(f"resumed after epoch {epoch} (exact training state)")
+        return epoch + 1, list(resume_state["eval_metrics"]), resume_state["train_step_count"]
+
+    if warmup is not None:
+        warmup.steps_done = min((epoch + 1) * steps_per_epoch, warmup.warmup_steps)
+        if warmup.active:  # else the LR of the optimizer state (incl. LR scheduler reductions) is kept
+            warmup._set_lr()
+
+    by_epoch = {int(row["epoch"]): row for row in (history or []) if row.get("epoch") is not None}
+    if all(e in by_epoch and by_epoch[e].get(monitored_metric) is not None for e in range(epoch + 1)):
+        eval_metrics = [dict(by_epoch[e]) for e in range(epoch + 1)]
+        for row in eval_metrics:
+            early_stopper.update(row[monitored_metric])
+        print(f"resumed after epoch {epoch}: early stopper replayed from the eval metrics history")
+        return epoch + 1, eval_metrics, 0
+
+    if best is None or validate_fn is None:
+        raise ValueError("no complete eval metrics history & no best model checkpoint / validate_fn to resume from")
+    current_state = copy.deepcopy(model.state_dict())
+    model.load_state_dict(best["model_state"])
+    best_value = validate_fn()
+    model.load_state_dict(current_state)
+    early_stopper.load_state_dict(
+        {
+            "best_value": best_value,
+            "value_at_last_improvement": best_value,
+            "epochs_wo_improvement": epoch - best["epoch"],
+        }
+    )
+    print(
+        f"resumed after epoch {epoch} w/o eval metrics history: early stopper approximated (best epoch {best['epoch']},"
+        f" {monitored_metric} = {best_value:.6g}, {epoch - best['epoch']} epochs w/o improvement)"
+    )
+    return epoch + 1, [], 0
 
 
 def metadata_tensor_collector(
@@ -324,8 +438,8 @@ def initialize_lr_scheduler(optimizer, training_kwargs, mode: str = "min"):
 class LinearWarmup:
     """Linear increase of the learning rate per training batch, from start_factor * LR to the LR of the optimizer.
 
-    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state isn't part of the
-    checkpoints.
+    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state (steps_done) is part of
+    the resume_state of the checkpoints (see save_checkpoint()).
 
     Author: Ayla Schröder
     """

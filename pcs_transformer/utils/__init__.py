@@ -47,6 +47,7 @@ __all__ = [
     "global_multiclass_classification_eval_metrices",
     "save_checkpoint",
     "load_checkpoint",
+    "restore_training_state",
     "initialize_lr_scheduler",
     "initialize_lr_warmup",
     "LinearWarmup",

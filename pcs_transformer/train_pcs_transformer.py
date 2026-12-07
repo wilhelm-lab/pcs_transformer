@@ -31,6 +31,7 @@ from pcs_transformer.utils import (
     initialize_lr_warmup,
     load_n_parse_config,
     model_summary_n_graph,
+    restore_training_state,
     save_checkpoint,
     save_known_pids,
     save_known_rids,
@@ -41,23 +42,46 @@ from pcs_transformer.utils import (
 )
 
 
-def train_val_pipeline(hyperparameters):
+def wandb_eval_history(run) -> list[dict] | None:
+    """per-epoch eval metrics logged to the W&B run so far (rows w/ "epoch"; None if W&B can't be reached)"""
+    try:
+        api = wandb.Api(timeout=60)
+        rows = api.run(f"{run.entity}/{run.project}/{run.id}").scan_history()
+        return [
+            {k: v for k, v in row.items() if not k.startswith(("_", "gradients/", "parameters/"))}
+            for row in rows
+            if row.get("epoch") is not None
+        ]
+    except Exception as e:  # noqa: BLE001 - optional, restore_training_state() has a fallback
+        print(f"W&B history not available ({type(e).__name__}: {e})")
+        return None
+
+
+def train_val_pipeline(hyperparameters, resume: bool = False, wandb_run_id: str | None = None):
     """Training & validation of 1 model, tracked w/ wandb (adjusted from https://docs.wandb.ai/tutorials/pytorch).
 
-    Trains until early stopping or number_of_epochs, saves checkpoints, the best model state & its metrics to the
-    output dir of the config.
+    Trains until early stopping or number_of_epochs, saves checkpoints (rolling checkpoint.pt incl. the state needed to
+    resume, see restore_training_state()), the best model state, its metrics & the eval metrics so far
+    (eval_metrics.csv, after every epoch) to the output dir of the config.
 
     Args:
         hyperparameters (dict): parsed config (see load_n_parse_config()), also logged to wandb
+        resume (bool, optional): resume the training from output_dir/checkpoint.pt (e.g. after a crash; use the
+            config_updated.yaml of the crashed run, it holds the learned alphabet). Defaults to False.
+        wandb_run_id (str, optional): W&B run to continue (id, e.g. from the W&B URL in the log of the crashed run); its
+            eval metrics history makes the resumed early stopper exact for checkpoints w/o resume state. Defaults to
+            None (new W&B run).
 
     Author:
         Ayla Schröder
     """
 
     # initialize tracking
+    resume_kwargs = {"id": wandb_run_id, "resume": "allow"} if wandb_run_id else {}
     with wandb.init(
         **hyperparameters["wandb"],
         config=hyperparameters,  # track all parameters
+        **resume_kwargs,
     ) as run:
         # access all hyperparameters through wandb.config, so logging matches execution!
         config = wandb.config
@@ -158,7 +182,54 @@ def train_val_pipeline(hyperparameters):
         # optional in the config, no trimmed samples are collected/saved if missing
         return_trimmed = config.loss.get("return_trimmed", False)
 
-        for epoch in tqdm(range(config.training["number_of_epochs"])):
+        def validate():
+            """eval metrics of the current model state on the validation set & the trimmed validation samples"""
+            if is_dom_cs:
+                # w/o trimming, every metric calculated once across the whole validation set
+                return (
+                    validate_one_epoch_dom_cs(
+                        model=pcs_transformer_encoder,
+                        val_loader=data.tensor_val_data,
+                        data_column_kwargs=config.shared_of_data_n_training,
+                        criterion=criterion,
+                        device=device,
+                        num_charges=config.model["num_charges"],
+                    ),
+                    None,
+                )
+            # loss & every metric calculated once across the whole validation set
+            return validate_one_epoch(
+                model=pcs_transformer_encoder,
+                val_loader=data.tensor_val_data,
+                data_column_kwargs=config.shared_of_data_n_training,
+                criterion=criterion,
+                loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
+                multimodal_weighting=config.loss.get("multimodal_weighting", False),
+                device=device,
+                num_charges=config.model["num_charges"],
+                # the CSD evaluation metrics (& the CSD monitor score) need CSD labels
+                csd_eval_metrics=is_csd,
+                return_trimmed=return_trimmed,
+                multi_cs_weight=multi_cs_weight,
+            )
+
+        start_epoch = 0
+        if resume:
+            start_epoch, eval_metrics_across_epochs, train_step_count = restore_training_state(
+                output_dir=Path(config.general["output_dir"]),
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                warmup=warmup,
+                early_stopper=early_stopper,
+                steps_per_epoch=len(data.tensor_train_data),
+                monitored_metric=monitored_metric,
+                history=wandb_eval_history(run) if wandb_run_id else None,
+                validate_fn=lambda: validate()[0][monitored_metric],
+            )
+
+        n_epochs = config.training["number_of_epochs"]
+        for epoch in tqdm(range(start_epoch, n_epochs), initial=start_epoch, total=n_epochs):
             # Train
             train_loss_sum, train_step_count, trimmed_train = train_one_epoch(
                 model=pcs_transformer_encoder,
@@ -182,36 +253,9 @@ def train_val_pipeline(hyperparameters):
             eval_metrics_per_epoch = {"train_loss": train_loss_sum / len(data.tensor_train_data)}
 
             # Validate
-            if is_dom_cs:
-                # w/o trimming, every metric calculated once across the whole validation set
-                eval_metrics_per_epoch.update(
-                    validate_one_epoch_dom_cs(
-                        model=pcs_transformer_encoder,
-                        val_loader=data.tensor_val_data,
-                        data_column_kwargs=config.shared_of_data_n_training,
-                        criterion=criterion,
-                        device=device,
-                        num_charges=config.model["num_charges"],
-                    )
-                )
-            else:
-                # loss & every metric calculated once across the whole validation set
-                val_metrics, trimmed_val = validate_one_epoch(
-                    model=pcs_transformer_encoder,
-                    val_loader=data.tensor_val_data,
-                    data_column_kwargs=config.shared_of_data_n_training,
-                    criterion=criterion,
-                    loss_percentile_excl_from_mean=config.loss["loss_percentile_excl_from_mean"],
-                    multimodal_weighting=config.loss.get("multimodal_weighting", False),
-                    device=device,
-                    num_charges=config.model["num_charges"],
-                    # the CSD evaluation metrics (& the CSD monitor score) need CSD labels
-                    csd_eval_metrics=is_csd,
-                    return_trimmed=return_trimmed,
-                    multi_cs_weight=multi_cs_weight,
-                )
-                save_trimmed(trimmed_val, "val", epoch)
-                eval_metrics_per_epoch.update(val_metrics)
+            val_metrics, trimmed_val = validate()
+            save_trimmed(trimmed_val, "val", epoch)
+            eval_metrics_per_epoch.update(val_metrics)
             eval_metrics_per_epoch["epoch"] = epoch
 
             # Scheduler step for ReduceLROnPlateau, after the warmup (CyclicLR is stepped per batch)
@@ -222,23 +266,31 @@ def train_val_pipeline(hyperparameters):
             wandb.log(eval_metrics_per_epoch)
             eval_metrics_across_epochs.append(eval_metrics_per_epoch)
 
-            # rolling checkpoint saving per epoch, before the early stopping check so the last epoch is saved, too
-            save_checkpoint(
-                path=Path(config.general["output_dir"]) / "checkpoint.pt",
-                model=pcs_transformer_encoder,
-                optimizer=optimizer,
-                scheduler=scheduler,
-                epoch=epoch,
-            )
-
-            if early_stopper.early_stop(
+            stop = early_stopper.early_stop(
                 validation_metric=eval_metrics_per_epoch[monitored_metric],
                 model=pcs_transformer_encoder,
                 optimizer=optimizer,
                 scheduler=scheduler,
                 epoch=epoch,
                 path=Path(config.general["output_dir"]),
-            ):
+            )
+            # rolling checkpoint saving per epoch (also the last one), w/ the state needed to resume the training
+            save_checkpoint(
+                path=Path(config.general["output_dir"]) / "checkpoint.pt",
+                model=pcs_transformer_encoder,
+                optimizer=optimizer,
+                scheduler=scheduler,
+                epoch=epoch,
+                resume_state={
+                    "early_stopper": early_stopper.state_dict(),
+                    "warmup_steps_done": warmup.steps_done if warmup is not None else None,
+                    "train_step_count": train_step_count,
+                    "eval_metrics": eval_metrics_across_epochs,
+                },
+            )
+            # eval metrics so far (overwritten every epoch; also kept if the training crashes)
+            pd.DataFrame(eval_metrics_across_epochs).to_csv(Path(config.general["output_dir"]) / "eval_metrics.csv")
+            if stop:
                 break
 
         # restore best model if available
@@ -273,6 +325,12 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser()
     parser.add_argument("-c", "--config_path")
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="resume the training from <output_dir>/checkpoint.pt (pass the config_updated.yaml of the crashed run)",
+    )
+    parser.add_argument("--wandb_run_id", default=None, help="W&B run to continue (w/ --resume)")
     args = parser.parse_args()
     config_path = args.config_path
 
@@ -305,4 +363,4 @@ if __name__ == "__main__":
     save_known_rids(config)
 
     # actual model training & validation
-    train_val_pipeline(hyperparameters=config)
+    train_val_pipeline(hyperparameters=config, resume=args.resume, wandb_run_id=args.wandb_run_id)
