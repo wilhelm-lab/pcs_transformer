@@ -467,7 +467,7 @@ def _process_groups(
     calibrate_rid: bool = False,
     n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
     num_proc: int | None = None,
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID (& RID) calibration & inference for a list of groups, one after the other, on the device of `model`.
@@ -605,7 +605,7 @@ def run_inference(
     calibrate_rid: bool = False,
     n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
     num_proc: int | None = None,
 ) -> pd.DataFrame:
     """PID (& RID) calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
@@ -664,8 +664,9 @@ def run_inference(
             select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): "random" (random_state) or "top_andromeda", see
             select_calibration_peptides(). Defaults to "random".
-        selection_metric (str, optional): "mean_loss" or "mcc" on the calibration peptides, see
-            select_best_candidate(). Defaults to "mean_loss".
+        selection_metric (str, optional): "mean_loss", "rps_macro" or "mcc" on the calibration peptides, see
+            select_best_candidate(). Defaults to None: calibration_utils.default_selection_metric() - "rps_macro" (the
+            early stopping score) for CSD (relative) models, "mean_loss" otherwise.
         num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
             None: the CPUs this process may run on (see dataset_num_proc()), per worker.
 

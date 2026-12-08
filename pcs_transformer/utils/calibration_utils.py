@@ -23,7 +23,7 @@ Author: Ayla Schröder
 import re
 import tempfile
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
 import numpy as np
 import pandas as pd
@@ -31,9 +31,10 @@ import torch
 from dlomix.data.charge_state import ChargeStateDataset
 
 from .config_utils import dataset_kwargs_from_config, max_residues_from_config
-from .evaluation_utils import dominant_cs_mcc
+from .evaluation_utils import dominant_cs_mcc, number_diff_cs_of, ranked_probability_score
 from .loss_utils import calc_loss, initialize_loss_criterion
 from .model_utils import compute_mean_categorical_embedding, get_categorical_embedding_weights
+from .training_utils import csd_monitor_score
 
 RESOURCES_DIR = Path(__file__).resolve().parent.parent / "resources"
 KNOWN_PIDS_FILENAME = "known_pids.csv"
@@ -45,7 +46,9 @@ FALLBACK_KNOWN_RIDS_CSV = RESOURCES_DIR / "known_rids_combi40.csv"
 PID_FEATURE = "PXD_id_int_categ"
 RID_FEATURE = "raw_file_int_categ"
 CALIBRATION_PEPTIDE_SELECTIONS = ("top_andromeda", "random")
-SELECTION_METRICS = ("mcc", "mean_loss")
+# rps_macro: the loss-independent score of the early stopper of CSD models (training_utils.csd_monitor_score()), lower =
+# better
+SELECTION_METRICS = ("mcc", "mean_loss", "rps_macro")
 # calibration levels of select_calibration_levels()
 CALIBRATION_LEVELS = ("L0", "L1a", "L1b", "L2")
 
@@ -119,6 +122,16 @@ def default_criterion(config: dict) -> torch.nn.Module:
         model_flavour=config["model"]["model_flavour"],
         output_normalization=config["model"].get("output_normalization"),
     )
+
+
+def default_selection_metric(config: dict) -> str:
+    """Default metric of the candidate selection (select_best_candidate()) per model flavour: CSD (relative) models
+    "rps_macro" (the early stopping score of the training, see training_utils.csd_monitor_score()), else "mean_loss"
+    (the loss of the training, e.g. the cross entropy of dominant CS models).
+
+    Author: Ayla Schröder
+    """
+    return "rps_macro" if config["model"]["model_flavour"] == "relative" else "mean_loss"
 
 
 def _categorical_features(config: dict) -> list[str]:
@@ -260,8 +273,9 @@ def score_metadata_candidates(
     criterion: torch.nn.Module,
     num_charges: int,
     metrics: Iterable[str] = ("mean_loss", "median_loss", "mcc"),
+    to_probabilities: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> pd.DataFrame:
-    """Loss & MCC of every metadata candidate on labelled peptides.
+    """Loss, MCC & (CSD models) RPS macro of every metadata candidate on labelled peptides.
 
     Args:
         logits (torch.Tensor): predictions, shape (n_sequences, n_candidates, num_charges), see
@@ -270,8 +284,12 @@ def score_metadata_candidates(
         dominant_cs (np.ndarray): true dominant CS (1-based), shape (n_sequences,).
         criterion (torch.nn.Module): loss w/ reduction="none" (see default_criterion()).
         num_charges (int): number of charge states (classes).
-        metrics (Iterable[str], optional): which of "mean_loss", "median_loss" & "mcc" to compute (the MCC is the
-            slowest). Defaults to all.
+        metrics (Iterable[str], optional): which of "mean_loss", "median_loss", "mcc" & "rps_macro" to compute (the
+            MCC is the slowest). "rps_macro" (CSD models): 1/2 * (mean RPS of the single-CS + mean RPS of the multi-CS
+            peptides), the early stopping score of the training (training_utils.csd_monitor_score(); a CS category
+            w/o peptides is left out). Defaults to ("mean_loss", "median_loss", "mcc").
+        to_probabilities (Callable, optional): logits -> probability vectors (along the last dim), the output
+            normalization of the model (model.to_probabilities()), needed for "rps_macro". Defaults to None.
 
     Returns:
         pd.DataFrame: 1 row per candidate (in candidate order), 1 column per metric
@@ -296,6 +314,22 @@ def score_metadata_candidates(
     if "mcc" in metrics:
         predicted_cs = torch.argmax(logits, dim=2) + 1  # (n_seq, n_candidates), 1-based
         scores["mcc"] = [dominant_cs_mcc(predicted_cs[:, c], dominant_cs, num_charges) for c in range(n_candidates)]
+    if "rps_macro" in metrics:
+        if to_probabilities is None:
+            raise ValueError("rps_macro needs to_probabilities (the output normalization of the model)")
+        labels = label_vectors.to(logits.dtype)
+        with torch.no_grad():
+            rps = ranked_probability_score(to_probabilities(logits), labels.unsqueeze(1))  # (n_seq, n_candidates)
+        is_multi = (number_diff_cs_of(labels) > 1).numpy()
+        means = {
+            f"rps_{cat}": (
+                rps[torch.from_numpy(mask)].mean(dim=0).numpy() if mask.any() else np.full(n_candidates, np.nan)
+            )
+            for cat, mask in (("single_cs", ~is_multi), ("multi_cs", is_multi))
+        }
+        scores["rps_macro"] = [
+            csd_monitor_score({key: float(values[c]) for key, values in means.items()}) for c in range(n_candidates)
+        ]
     return pd.DataFrame(scores)
 
 
@@ -304,8 +338,8 @@ def select_best_candidate(scores: pd.DataFrame, selection_metric: str = "mean_lo
 
     Args:
         scores (pd.DataFrame): 1 row per candidate.
-        selection_metric (str, optional): "mean_loss" (lowest; continuous, less noisy) or "mcc" (highest). Defaults
-            to "mean_loss". Ties: the first row.
+        selection_metric (str, optional): "mean_loss" (lowest; continuous, less noisy), "rps_macro" (lowest; CSD
+            models, see score_metadata_candidates()) or "mcc" (highest). Defaults to "mean_loss". Ties: the first row.
 
     Returns:
         int: row label of the best candidate
@@ -314,7 +348,7 @@ def select_best_candidate(scores: pd.DataFrame, selection_metric: str = "mean_lo
     """
     if selection_metric not in SELECTION_METRICS:
         raise ValueError(f"selection_metric must be one of {SELECTION_METRICS}, not {selection_metric}")
-    return scores["mcc"].idxmax() if selection_metric == "mcc" else scores["mean_loss"].idxmin()
+    return scores["mcc"].idxmax() if selection_metric == "mcc" else scores[selection_metric].idxmin()
 
 
 def metadata_candidate_table(
@@ -383,6 +417,7 @@ def select_calibration_levels(
     criterion: torch.nn.Module,
     num_charges: int,
     selection_metric: str = "mean_loss",
+    to_probabilities: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> dict:
     """Chosen metadata candidate per calibration level for 1 dataset (e.g. 1 raw file), from the predictions of its
     peptides w/ every candidate (see metadata_candidate_table() & predict_metadata_candidates()).
@@ -403,7 +438,10 @@ def select_calibration_levels(
         is_calibration (np.ndarray): boolean mask of the calibration peptides, shape (n_peptides,)
         criterion (torch.nn.Module): loss w/ reduction="none" (see default_criterion())
         num_charges (int): number of charge states
-        selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
+        selection_metric (str, optional): see select_best_candidate(); for CSD models as in pid_calibration():
+            default_selection_metric(config) ("rps_macro"). Defaults to "mean_loss".
+        to_probabilities (Callable, optional): the output normalization of the model (model.to_probabilities()),
+            needed for "rps_macro", see score_metadata_candidates(). Defaults to None.
 
     Returns:
         dict: {level: position of the chosen candidate in candidate_table}
@@ -414,7 +452,9 @@ def select_calibration_levels(
         "calib": torch.as_tensor(np.asarray(is_calibration, dtype=bool)),
         "all": torch.ones(len(dominant_cs), dtype=torch.bool),
     }
-    metrics = ("mean_loss",) if selection_metric == "mean_loss" else ("mcc",)
+    if selection_metric not in SELECTION_METRICS:
+        raise ValueError(f"selection_metric must be one of {SELECTION_METRICS}, not {selection_metric}")
+    metrics = (selection_metric,)
 
     def best(part: str, candidates: np.ndarray) -> int:
         """position of the best of the candidates on the calibration ("calib") or all ("all") peptides"""
@@ -426,6 +466,7 @@ def select_calibration_levels(
             criterion,
             num_charges,
             metrics=metrics,
+            to_probabilities=to_probabilities,
         ).set_index(pd.Index(candidates))
         return int(select_best_candidate(scores, selection_metric))
 
@@ -461,13 +502,13 @@ def _calibrate(
     calibration_batch_size: int,
     save_intermediates: bool,
     criterion: torch.nn.Module | None,
-    selection_metric: str,
+    selection_metric: str | None,
     num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Shared part of pid_calibration() & rid_calibration(): calibration peptides -> scores of every candidate.
 
     Returns the score table: candidate_table (1 row per candidate, sorted like the candidates) + the dataset
-    identity, mean_loss, median_loss, mcc & a boolean column "best" (the selected candidate).
+    identity, mean_loss, median_loss, mcc, (CSD models) rps_macro & a boolean column "best" (the selected candidate).
 
     Author: Ayla Schröder
     """
@@ -503,8 +544,17 @@ def _calibrate(
     )
     label_column = dataset_kwargs_from_config(config)["label_column"]
     criterion = criterion if criterion is not None else default_criterion(config)
+    selection_metric = selection_metric or default_selection_metric(config)
+    is_csd = config["model"]["model_flavour"] == "relative"
     scores = score_metadata_candidates(
-        logits, kept[label_column], kept["dominant_cs"], criterion, config["model"]["num_charges"]
+        logits,
+        kept[label_column],
+        kept["dominant_cs"],
+        criterion,
+        config["model"]["num_charges"],
+        metrics=("mean_loss", "median_loss", "mcc")
+        + (("rps_macro",) if is_csd or selection_metric == "rps_macro" else ()),
+        to_probabilities=model.to_probabilities,
     )
     scores = pd.concat([candidate_table.reset_index(drop=True), scores], axis=1)
     for c in kept_columns[:3]:
@@ -543,7 +593,7 @@ def pid_calibration(
     criterion: torch.nn.Module | None = None,
     n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
     return_scores: bool = False,
     num_proc: int | None = None,
 ) -> tuple[int, str] | tuple[int, str, pd.DataFrame]:
@@ -551,7 +601,9 @@ def pid_calibration(
 
     Runs a sample of up to n_calibration_peptides peptides from orig_df through the model once per PID known to
     the model (for a model w/ RID: holding RID fixed at a RID embedding, since the true raw file is unknown too),
-    and returns the PID that yields the lowest mean loss (or the best MCC) against the true labels.
+    and returns the PID whose predictions best match the true labels: by default (default_selection_metric()) the
+    lowest RPS macro for CSD (relative) models (the early stopping score of the training) & the lowest mean loss
+    (the training loss, e.g. cross entropy) otherwise.
 
     Args:
         model (torch.nn.Module): trained PrecursorChargeStateTransformerEncoder (see load_model()).
@@ -582,10 +634,12 @@ def pid_calibration(
             debug tables to outdir / "calibration_data". Neither is needed to compute the returned best PID -
             only enable this for debugging/inspecting individual candidates. Defaults to False.
         criterion (torch.nn.Module, optional): loss with reduction="none", for the per-candidate loss (used for
-            the selection by default). Defaults to None: built from the config's loss section, like during training.
+            the selection by default, except for CSD models). Defaults to None: built from the config's loss section,
+            like during training.
         n_calibration_peptides (int, optional): see select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): see select_calibration_peptides(). Defaults to "random".
-        selection_metric (str, optional): see select_best_candidate(). Defaults to "mean_loss".
+        selection_metric (str, optional): "mean_loss", "rps_macro" or "mcc", see select_best_candidate(). Defaults
+            to None: default_selection_metric() - "rps_macro" for CSD (relative) models, "mean_loss" otherwise.
         return_scores (bool, optional): additionally return the score table of all candidates. Defaults to False.
         num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
             None: the CPUs this process may run on (see inference_utils.dataset_num_proc()).
@@ -593,7 +647,7 @@ def pid_calibration(
     Returns:
         tuple[int, str]: (best_pid, best_pxd_id) - the PXD_id_int_categ / PXD_id combination that
             achieved the best score; w/ return_scores additionally the score table (1 row per candidate PID:
-            inference_pxd_id, inference_pid, mean_loss, median_loss, mcc, best).
+            inference_pxd_id, inference_pid, mean_loss, median_loss, mcc, (CSD models) rps_macro, best).
 
     Author: Ayla Schröder
     """
@@ -656,7 +710,7 @@ def rid_calibration(
     criterion: torch.nn.Module | None = None,
     n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
     return_scores: bool = False,
     num_proc: int | None = None,
 ) -> int | tuple[int, pd.DataFrame]:
@@ -676,7 +730,8 @@ def rid_calibration(
         save_intermediates (bool, optional): write the debug tables rid_calibr_pept_preds.parquet &
             rid_calibr_preds_avg.parquet, see pid_calibration(). Defaults to False.
         return_scores (bool, optional): additionally return the score table of all candidates (1 row per
-            candidate RID: inference_pid, inference_rid, mean_loss, median_loss, mcc, best). Defaults to False.
+            candidate RID: inference_pid, inference_rid, mean_loss, median_loss, mcc, (CSD models) rps_macro,
+            best). Defaults to False.
         num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
             None: the CPUs this process may run on (see inference_utils.dataset_num_proc()).
 

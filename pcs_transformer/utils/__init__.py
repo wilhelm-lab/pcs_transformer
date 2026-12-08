@@ -2,6 +2,7 @@
 
 from .calibration_utils import (
     default_criterion,
+    default_selection_metric,
     load_known_pid_map,
     load_known_rid_map,
     metadata_candidate_table,
@@ -75,6 +76,7 @@ __all__ = [
     "select_calibration_peptides",
     "split_off_too_long_peptides",
     "default_criterion",
+    "default_selection_metric",
     "project_mean_rid_embeddings",
     "load_known_rid_map",
     "save_known_rids",
