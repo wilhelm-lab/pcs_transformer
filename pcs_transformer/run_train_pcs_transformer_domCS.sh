@@ -136,4 +136,6 @@ echo "start job"
 
 /usr/bin/time -vo "$OUTPUT_DIR/run_stats.txt" python /cmnfs/home/a.schroeder/dev/wilhelm-lab/pcs_transformer/pcs_transformer/train_pcs_transformer.py -c $OUTPUT_DIR/config.yaml
 
+STATUS=$?   # exit code of the training (/usr/bin/time passes it on)
 echo "job done"
+exit $STATUS   # != 0: SLURM state FAILED (not COMPLETED)
