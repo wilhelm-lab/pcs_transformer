@@ -99,8 +99,8 @@ def test_losses_on_probabilities_match_the_metrics():
 
 # ---------------- initialize_loss_criterion
 def test_initialize_loss_criterion_defaults_and_normalization():
-    rps = initialize_loss_criterion(None, {}, "relative")
-    assert type(rps).__name__ == "RPSLoss" and rps.norm_fn.func is entmax15
+    default = initialize_loss_criterion(None, {}, "relative")  # default CSD loss: cosine w/ entmax15
+    assert type(default).__name__ == "CosineLoss" and default.norm_fn.func is entmax15
     cos = initialize_loss_criterion("cosine_loss", {"reduction": "none"}, "relative", output_normalization="softmax")
     assert cos.norm_fn is not None
     assert type(initialize_loss_criterion(None, {}, "dominant")).__name__ == "CrossEntropyLoss"
@@ -257,3 +257,32 @@ def test_weighted_sum_loss_only_for_csd_models():
             {"terms": [{"loss_method": "rps_loss", "scale": 1}, {"loss_method": "cosine_loss", "scale": 1}]},
             "dominant",
         )
+
+
+# ---------------- default CSD loss setting (config_utils.resolve_default_csd_loss())
+@pytest.mark.parametrize(
+    "loss, expected",
+    [
+        (None, ("cosine_loss", 2.0, True)),  # no loss section: default setting
+        ({"loss_params": {"reduction": "none"}}, ("cosine_loss", 2.0, True)),  # no loss_method: default setting
+        ({"loss_method": None, "multi_cs_weight": 4}, ("cosine_loss", 4, True)),  # given weighting is kept
+        # w/ a loss_method (all trained models): nothing changes, missing weighting keys stay "no weighting"
+        ({"loss_method": "rps_loss", "multimodal_weighting": False}, ("rps_loss", None, False)),
+        ({"loss_method": "cosine_loss"}, ("cosine_loss", None, None)),
+    ],
+)
+def test_resolve_default_csd_loss(loss, expected):
+    from pcs_transformer.utils import resolve_default_csd_loss
+
+    config = {"model": {"model_flavour": "relative"}, **({"loss": loss} if loss is not None else {})}
+    resolve_default_csd_loss(config)
+    got = config["loss"]
+    assert (got["loss_method"], got.get("multi_cs_weight"), got.get("multimodal_weighting")) == expected
+
+
+def test_resolve_default_csd_loss_other_flavours_unchanged():
+    from pcs_transformer.utils import resolve_default_csd_loss
+
+    config = {"model": {"model_flavour": "dominant"}, "loss": {"loss_params": {"reduction": "none"}}}
+    resolve_default_csd_loss(config)
+    assert "loss_method" not in config["loss"] and "multi_cs_weight" not in config["loss"]

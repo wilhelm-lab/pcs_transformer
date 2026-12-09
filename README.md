@@ -24,7 +24,7 @@ the experimental setup. From the (modified) peptide sequence, the PCS Transforme
 
 | Model flavour | Prediction | Default loss | Label column (example configs) |
 | --- | --- | --- | --- |
-| `relative` | full charge state distribution (CSD) over charges 1–6 | RPS (entmax15 output normalization) | `csd_vector` |
+| `relative` | full charge state distribution (CSD) over charges 1–6 | cosine loss (entmax15 output normalization), multi-CS labels gradually up-weighted ×2 | `csd_vector` |
 | `dominant` | dominant (most abundant) charge state | cross entropy | `dominant_cs_vector` |
 | `observed` | set of observed charge states (experimental) | binary cross entropy | |
 
@@ -34,7 +34,8 @@ Key features:
   are embedded & integrated with the sequence before the Transformer layers (`pre_transf_concat` / `pre_transf_mult`).
 - **PID / RID calibration for unseen data**: for datasets the model has not seen during training, the best-fitting
   known project / raw file embedding is selected on a small set of calibration peptides before inference
-  (`utils/calibration_utils.py`, `utils/inference_utils.run_inference()`).
+  (`utils/calibration_utils.py`, `utils/inference_utils.run_inference()`); selection by default: CSD models the lowest
+  RPS macro (the early stopping score), dominant CS models the lowest mean loss.
 - Training with [DLOmix](https://github.com/wilhelm-lab/dlomix) `ChargeStateDataset`s (PyTorch backend), early
   stopping, LR warm-up & scheduling, custom distribution losses (`utils/custom_losses.py`) & tracking with
   [Weights & Biases](https://wandb.ai).
@@ -97,7 +98,9 @@ is the one normalization logits -> probabilities used by the loss, the validatio
 `val_rps_macro` = 1/2 · (RPS on single-CS + RPS on multi-CS peptides) controls early stopping & ReduceLROnPlateau.
 CSD models can up-weight peptides w/ a multi-CS label in the loss: `loss > multi_cs_weight` (weighted mean, 1 = none),
 for all multi-CS labels alike or, w/ `loss > multimodal_weighting: True`, gradually: `multi_cs_weight * (number of CSs -
-1)`. Combined losses: `loss_method: "weighted_sum_loss"` w/ a list of terms (loss, weight, typical size), see
+1)`. Default CSD loss setting (chosen in a loss screen; used if `loss > loss_method` is not given, see
+`utils/config_utils.resolve_default_csd_loss()`): `cosine_loss` w/ `entmax15`, `multi_cs_weight: 2` &
+`multimodal_weighting: True`. Configs that set a `loss_method` keep `multi_cs_weight` 1 (no weighting) if it is not given. Combined losses: `loss_method: "weighted_sum_loss"` w/ a list of terms (loss, weight, typical size), see
 `utils/loss_utils.weighted_sum_loss_criterion()`.
 
 Each run writes to its output dir: the parsed config incl. runtime parameters (`config_updated.yaml`, e.g. the learned

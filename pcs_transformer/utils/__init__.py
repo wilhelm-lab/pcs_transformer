@@ -21,6 +21,7 @@ from .config_utils import (
     load_n_parse_config,
     max_residues_from_config,
     model_kwargs_from_config,
+    resolve_default_csd_loss,
     resolve_output_normalization,
 )
 from .evaluation_utils import *
@@ -62,6 +63,7 @@ __all__ = [
     "csd_monitor_score",
     "train_one_epoch",
     "load_n_parse_config",
+    "resolve_default_csd_loss",
     "resolve_output_normalization",
     "model_kwargs_from_config",
     "dataset_kwargs_from_config",

@@ -49,6 +49,14 @@ FIXED_NORMALIZATION_LOSSES = {
     "entmax15_fy_loss": "entmax15",
 }
 
+# default loss setting of CSD (relative) models, chosen by the CSD loss screen (publication 2026, Fig5): cosine loss
+# (w/ the default output normalization entmax15, model/output_normalization.py) & gradual multi-CS weighting x2 (labels
+# w/ n CSs get weight 2 * (n - 1), see multi_cs_sample_weights()). Used if the config has no loss_method, see
+# config_utils.resolve_default_csd_loss(); configs w/ a loss_method keep their (old) weighting defaults (weight 1).
+DEFAULT_CSD_LOSS = "cosine_loss"
+DEFAULT_CSD_MULTI_CS_WEIGHT = 2.0
+DEFAULT_CSD_MULTIMODAL_WEIGHTING = True
+
 WEIGHTED_SUM_LOSS = "weighted_sum_loss"
 # losses that can't be a term of the weighted-sum loss (no CSD losses, or the weighted sum itself)
 NO_WEIGHTED_SUM_TERMS = ("cross_entropy_loss", "binary_cross_entropy_loss", WEIGHTED_SUM_LOSS)
@@ -69,7 +77,8 @@ def initialize_loss_criterion(
 
     Args:
         loss_name (str): key of available_losses; None: the default loss of the model flavour (dominant:
-            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: rps_loss)
+            cross_entropy_loss, observed: binary_cross_entropy_loss, relative: DEFAULT_CSD_LOSS = cosine_loss; its
+            multi-CS weighting is set in the config, see config_utils.resolve_default_csd_loss())
         loss_params (dict): parameters for the loss class, e.g. reduction; for the relative flavour w/o
             `normalization` (it comes from output_normalization; an identical value is tolerated)
         model_flavour (str): flavour of the model (dominant, observed, relative)
@@ -99,8 +108,8 @@ def initialize_loss_criterion(
     if model_flavour == "observed":
         default_loss = available_losses["binary_cross_entropy_loss"]
     elif model_flavour == "relative":
-        default_loss = available_losses["rps_loss"]
-        loss_name = "rps_loss" if loss_name is None else loss_name
+        default_loss = available_losses[DEFAULT_CSD_LOSS]
+        loss_name = DEFAULT_CSD_LOSS if loss_name is None else loss_name
         normalization = canonical_output_normalization(output_normalization) or DEFAULT_CSD_OUTPUT_NORMALIZATION
         given = canonical_output_normalization(loss_params.pop("normalization", None))
         if given is not None and given != normalization:

@@ -100,6 +100,7 @@ def load_n_parse_config(config_path: str) -> dict:
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
 
+    resolve_default_csd_loss(config)
     # configs w/o a top-level "loss" section: nothing to parse
     if "loss" in config:
         # no trimming: key missing, null or "None"
@@ -112,6 +113,42 @@ def load_n_parse_config(config_path: str) -> dict:
     resolve_output_normalization(config)
 
     return config
+
+
+def resolve_default_csd_loss(config: dict) -> None:
+    """CSD (relative) models w/o loss > loss_method (in place): the default CSD loss setting
+    (loss_utils.DEFAULT_CSD_LOSS = cosine loss w/ gradual multi-CS weighting x2): loss_method cosine_loss &
+    multi_cs_weight 2 / multimodal_weighting True where not given.
+    A missing loss section is created (loss_params reduction "none", no trimming). The output
+    normalization defaults to entmax15 anyway (resolve_output_normalization()).
+
+    Configs w/ a loss_method are not changed: there, missing multi_cs_weight / multimodal_weighting keep meaning 1 /
+    False (no weighting), as for all models trained before these defaults (they all have a loss_method).
+
+    Author: Ayla Schröder
+    """
+    from .loss_utils import (  # loss_utils imports the losses, keep config_utils light
+        DEFAULT_CSD_LOSS,
+        DEFAULT_CSD_MULTI_CS_WEIGHT,
+        DEFAULT_CSD_MULTIMODAL_WEIGHTING,
+    )
+
+    if config["model"].get("model_flavour") != "relative":
+        return
+    if config.get("loss") is None:
+        config["loss"] = {"loss_params": {"reduction": "none"}, "loss_percentile_excl_from_mean": None}
+    loss = config["loss"]
+    if loss.get("loss_method") not in (None, "None"):
+        return
+    loss["loss_method"] = DEFAULT_CSD_LOSS
+    if loss.get("multi_cs_weight") in (None, "None"):
+        loss["multi_cs_weight"] = DEFAULT_CSD_MULTI_CS_WEIGHT
+    if loss.get("multimodal_weighting") is None:
+        loss["multimodal_weighting"] = DEFAULT_CSD_MULTIMODAL_WEIGHTING
+    print(
+        f"no loss_method given: default CSD loss {loss['loss_method']}, multi_cs_weight {loss['multi_cs_weight']}, "
+        f"multimodal_weighting {loss['multimodal_weighting']}"
+    )
 
 
 def resolve_multi_cs_weight(config: dict) -> None:
