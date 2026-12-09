@@ -1,6 +1,6 @@
 #!/bin/bash
 
-#SBATCH --job-name=cm-Went15RPS
+#SBATCH --job-name=cm-cds
 #SBATCH -o slurm_output/%x_%j.out     # job name, job id
 #SBATCH -e slurm_output/%x_%j.err
 #SBATCH --mail-user=ayla.schroeder@tum.de
@@ -27,7 +27,7 @@ module load graphviz/12.2.1
 
 # get timestamp
 TIMESTAMP=$(date +"%Y%m%d_%H%M%S")  # year, month, day of month, hour (in 24h schema), minute, second
-MODELNAME="cm-Went15RPS"
+MODELNAME="cm-csd"
 PROJECTNAME="rerun_models_for_publ"
 
 # create specific identifier for this run

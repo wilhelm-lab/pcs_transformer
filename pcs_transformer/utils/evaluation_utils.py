@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
+import torch.nn as nn
 import torch.nn.functional as F
 from torchmetrics.classification import (
     MulticlassAccuracy,
@@ -401,6 +402,16 @@ def apply_eval_metrics_mean_across_seq(
 
     return eval_metric_sums
 
+    Args:
+        predicted_label (torch.Tensor): predicted labels
+        actual_label (torch.Tensor): actual labels
+        eval_metrics_mean_across_seq (dict): dictionary to store evaluation metrics.
+            Format: {metric_name: metric_value}, where metric_value is a single value,
+            this value is zero in the beginning, to which the mean metric value
+            per batch is added in each call of this method.
+        device (torch.device): device where the tensors are
+    Returns:
+        dict (eval_metrics_mean_across_seq): dictionary with summed-up batch-wise mean per evaluation metric
 
 def eval_metric_means(eval_metric_sums: dict) -> dict:
     """means from the sums & counts of apply_eval_metrics_mean_across_seq(): {f"{metric}_{single_cs|multi_cs}": mean},
