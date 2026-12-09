@@ -10,6 +10,7 @@
 #SBATCH --cpus-per-task=2
 #SBATCH --mem=30GB
 #SBATCH --partition=shared-gpu
+#SBATCH --exclude=compms-gpu-1.exbio.wzw.tum.de  # has 1/3 broken GPU card, but can't exclude just that card...
 #SBATCH --gres=gpu:1
 #SBATCH --qos=limitgpus
 
@@ -54,10 +55,11 @@ general:
     config_path: $CONFIG_PATH
     model_name: $MODELNAME
     # optional: processed (encoded) dataset is saved here & reused by later runs with identical data settings
-    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PIDRID_len40
+    processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PID_len40
+    #processed_dataset_dir: /cmnfs/proj/CSD_pred/seitz_datasets/groundtruth_data_choices_Nov26/one_seq_per_raw/processed_datasets/domCS_combi40_PIDRID_len40   # PID & RID
 wandb:
     project: $PROJECTNAME # set the wandb project name where this run will be logged
-    notes: "new data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID & RID as metadata. Combi of 40 biggest projects (of 46). Architecture B: d_model 64, 4 heads (16 dims each), ff_dim 256 (vs. 16 heads, ff_dim 32)."
+    notes: "data based on Aylas Biosaur pipeline, no deduplication of peptides across raw files or projects; data split in venn-field manner across projects. PID as metadata (RID adds little; PID & RID: see the commented settings). Combi of 40 biggest projects (of 46). Architecture B: d_model 64, 4 heads (16 dims each), ff_dim 256 (vs. 16 heads, ff_dim 32)."
     entity: "csd_pred"
     name: $SPEC_ID
 data:
@@ -79,7 +81,7 @@ model:
     num_charges: 6
     model_flavour: "dominant"       # "relative", "dominant", "observed"
     scalar_meta_features_count: 0    # 0 or 4; if not 0, their names (containing "_scaled") must be in model_feature
-    categorical_meta_feat_nr_cat: [41, 1309]    # [41], [1309], [8, 8, 12] or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
+    categorical_meta_feat_nr_cat: [41]    # PID only; [41, 1309] for PID & RID; [8, 8, 12] for categorical exp. features or None; if not None, their names (containing "_int_categ") must be in model_feature (same order)
     metadata_embedding_dim: 6
     meta_integration_way: "pre_transf_concat"    # default is "pre_transf_concat", other options: "pre_transf_mult" or None
 shared_of_data_n_model:
@@ -91,31 +93,22 @@ shared_of_data_n_training:
     model_features: [   # these MUST NOT be contained in dataset_columns_to_keep
         #"flow_rate_scaled", "voltage_scaled", "gradient_length_scaled", "temperature_scaled",
         #'experiment_type_int_categ', 'instrument_int_categ', 'MQ_version_int_categ',
-        "PXD_id_int_categ", "raw_file_int_categ",
+        "PXD_id_int_categ",   # PID only
+        #"PXD_id_int_categ", "raw_file_int_categ",   # PID & RID
     ]
 optimizer:
     lr: 0.001
     betas: [0.9, 0.98]
     eps: 1.0e-09
 loss:
-    #loss_method: "cross_entropy_loss"  # this is optional, the 3 model flavours have pre-defined losses
+    #loss_method: "cross_entropy_loss"  # optional, cross entropy is the default of the dominant flavour (softmax output)
     loss_params:
         reduction: "none"
-        # the following params are only relevant for some tested losses
-        #normalization: "entmax"   #"softmax", "entmax", None
-        #scale_factor: 100
-        #masking: False
-        #combi_factor: 0.5
     loss_percentile_excl_from_mean: None   # default is None, format 0.03 for 3%; drop x % of the worst predictions before mean train loss calc. per batch
     return_trimmed: False   # saves the trimmed training samples per epoch
-    multimodal_weighting: False   # only relevant & applicable for CSD case
 training:
     seed: 42    # used for all random number generators
     number_of_epochs: 100
-    metric_list: None  #[
-        #"euclid_dist", "mae", "mse", "root_cosine_dist", "js_div", "wasserstein",
-        #"pcc",
-        #]   # or None
     # dominant CS: the early stopper & ReduceLROnPlateau monitor the MCC across the whole (untrimmed) validation set
     early_stopper:
         patience: 12   #(2 × (scheduler patience + 1))
@@ -143,4 +136,6 @@ echo "start job"
 
 /usr/bin/time -vo "$OUTPUT_DIR/run_stats.txt" python /cmnfs/home/a.schroeder/dev/wilhelm-lab/pcs_transformer/pcs_transformer/train_pcs_transformer.py -c $OUTPUT_DIR/config.yaml
 
+STATUS=$?   # exit code of the training (/usr/bin/time passes it on)
 echo "job done"
+exit $STATUS   # != 0: SLURM state FAILED (not COMPLETED)

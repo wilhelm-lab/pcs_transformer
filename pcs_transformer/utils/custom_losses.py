@@ -1,21 +1,34 @@
 """custom loss functions for charge state distributions (CSD), all w/ the reductions "mean", "sum" & "none"
 
+All losses get the model output (logits, see PrecursorChargeStateTransformerEncoder.forward()). Losses w/ a
+`normalization` parameter turn them into probability vectors first, w/ "softmax" or "entmax15". During training this is
+always the output normalization of the model: loss_utils.initialize_loss_criterion() sets it from the config (model >
+output_normalization), so it is never None there.
+normalization=None means: no normalization, the loss gets vectors that already are probabilities. In this package that
+is only the case inside RootCosineDistance, which normalizes the logits itself & hands the (root-transformed)
+probability vectors to CosineLoss. Otherwise only for applying a loss directly to probability vectors outside the
+training, e.g. to the predictions of another model.
+Losses w/o this parameter are tied to one normalization (softmax: soft cross entropy; entmax15:
+Entmax15FenchelYoungLoss).
+
 Author: Ayla Schröder
 """
-
-from functools import partial
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from entmax import entmax15  # , entmax_bisect
+from entmax import entmax15
+
+from ..model.output_normalization import output_normalization_fn
 
 
 def assign_normalization_fn(normalization):
     """Assign normalization function based on the specified method.
 
     Args:
-        normalization (str or None): Normalization method. Options are 'softmax', 'entmax', or None.
+        normalization (str or None): Normalization method: "softmax", "entmax15" ("entmax" for older configs) or None
+            (no normalization, see the module docstring). See model/output_normalization.py,
+            also for the missing gradient of entmax15 for CSs predicted as 0.
 
     Returns:
         function or None: Corresponding normalization function or None if no normalization is specified.
@@ -23,14 +36,18 @@ def assign_normalization_fn(normalization):
     Raises:
         ValueError: If an unknown normalization method is provided.
     """
-    if normalization == "softmax":
-        return partial(F.softmax, dim=-1)
-    elif normalization == "entmax":
-        return partial(entmax15, dim=-1)
-    elif normalization is None:
-        return None
-    else:
-        raise ValueError(f"Unknown normalization: {normalization}")
+    return output_normalization_fn(normalization)
+
+
+def _reduce(loss_per_seq: torch.Tensor, reduction: str) -> torch.Tensor:
+    """per-sequence losses -> "none" (as they are), "mean" or "sum" across the sequences"""
+    if reduction == "none":
+        return loss_per_seq
+    if reduction == "mean":
+        return loss_per_seq.mean()
+    if reduction == "sum":
+        return loss_per_seq.sum()
+    raise ValueError(f"{reduction} is not a proper value for the reduction argument. Use none, mean or sum.")
 
 
 class EuclideanDistanceLoss(nn.Module):
@@ -41,8 +58,8 @@ class EuclideanDistanceLoss(nn.Module):
             - "mean": Returns mean loss.
             - "sum": Returns summed loss.
             - "none": Returns element-wise loss.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
+            None (no normalization, see the module docstring).
 
     Author:
         Ayla Schröder
@@ -88,154 +105,93 @@ class EuclideanDistanceLoss(nn.Module):
             )
 
 
-class AdjustedMSELoss(nn.Module):
+class _ElementwiseCSLoss(nn.Module):
     """
-    Mean Squared Error (MSE) Loss with Upscaling applied beforehand.
+    Base of AdjustedMSELoss & AdjustedMAELoss: an elementwise error per CS, averaged per sequence (over all CSs), then
+    reduced across the sequences.
 
     Args:
-        reduction (str, optional): Specifies the reduction to apply to the output:
-            - "mean": Returns mean loss.
-            - "sum": Returns summed loss.
-            - "none": Returns element-wise loss. Defaults to "mean".
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
-        scale_factor (float, optional): Factor by which to scale the prediction & label.
-            Defaults to 1.
-        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for
-            at least one of the vectors. Defaults to False.
+        reduction (str): "none" (1 value per sequence), "mean" or "sum" across the sequences.
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
+            None (no normalization, see the module docstring).
+        scale_factor (float, optional): Factor by which to scale the prediction & label. The loss scales w/
+            scale_factor^p (p = 2 for MSE, 1 for MAE); with Adam this has (almost) no effect on the training, as Adam
+            normalizes the gradient magnitude - it only changes the loss values. Defaults to 1.
 
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, normalization, scale_factor=1, masking=False):
+    def __init__(self, reduction, normalization, scale_factor=1):
         """Args: see the class docstring."""
         super().__init__()
         self.scale_factor = scale_factor
-        self.masking = masking
 
         # normalization to have both tensors in probability space
         self.norm_fn = assign_normalization_fn(normalization)
 
         self.reduction = reduction
-        self.mse_loss = nn.MSELoss(reduction=self.reduction)
+        _reduce(torch.zeros(1), reduction)  # validates the reduction
+
+    def elementwise_error(self, y_pred, y_true):
+        """error per CS, shape (N, C)"""
+        raise NotImplementedError
 
     def forward(self, y_pred, y_true):
         """
-        Computes the upscaled MSE loss.
-
         Args:
-            y_pred (torch.Tensor): Predicted values.
+            y_pred (torch.Tensor): Predicted values (logits, if normalization is not None).
             y_true (torch.Tensor): Ground-truth values.
 
         Returns:
-            torch.Tensor: Scaled MSE loss.
+            torch.Tensor: loss, reduced as defined by `reduction`
         """
         if self.norm_fn is not None:
             y_pred = self.norm_fn(y_pred)
 
-        # scale first, then compute MSE
+        # scale first, then compute the error
         y_pred = y_pred * self.scale_factor
         y_true = y_true * self.scale_factor
 
-        loss = self.mse_loss(y_pred, y_true)
-
-        if self.reduction == "mean":
-            # can't apply masking
-            return loss
-        else:
-            # MSE w/ reduction = "none" returns just the squared errors
-            # --> need to calc. mean to get single value per seq.
-            if not self.masking:
-                loss_per_seq = loss.mean(dim=-1)
-
-            # apply mask on the squared errors, before calc. the mean:
-            else:
-                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
-                count_non_zero = zero_mask.sum(dim=1)
-                loss_per_seq = loss.sum(dim=1) / (
-                    count_non_zero + 1e-8  # to avoid division by zero in case prediction is totally off
-                )
-
-        return loss_per_seq
+        loss_per_seq = self.elementwise_error(y_pred, y_true).mean(dim=-1)
+        return _reduce(loss_per_seq, self.reduction)
 
 
-class AdjustedMAELoss(nn.Module):
+class AdjustedMSELoss(_ElementwiseCSLoss):
     """
-    Mean Absolute Error (MAE) Loss with Upscaling applied beforehand.
-
-    Args:
-        reduction (str, optional): Specifies the reduction to apply to the output:
-            - "mean": Returns mean loss.
-            - "sum": Returns summed loss.
-            - "none": Returns element-wise loss. Defaults to "mean".
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
-        scale_factor (float, optional): Factor by which to scale the prediction & label.
-            Defaults to 1.
-        masking (bool, optional): if True, reduces both tensors to those entries which have a non-zero value for
-            at least one of the vectors. Defaults to False.
+    Mean Squared Error (MSE) Loss per sequence (mean over the CSs; = Brier score / number of CSs), w/ optional upscaling
+    Args: see _ElementwiseCSLoss.
 
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, normalization, scale_factor=1, masking=False):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.scale_factor = scale_factor
-        self.masking = masking
+    def elementwise_error(self, y_pred, y_true):
+        """squared error per CS"""
+        return (y_pred - y_true) ** 2
 
-        # normalization to have both tensors in probability space
-        self.norm_fn = assign_normalization_fn(normalization)
 
-        self.reduction = reduction
-        self.mae_loss = nn.L1Loss(reduction=self.reduction)
+class AdjustedMAELoss(_ElementwiseCSLoss):
+    """
+    Mean Absolute Error (MAE) Loss per sequence (mean over the CSs; = total variation distance * 2 / number of CSs),
+    w/ optional upscaling. Args: see _ElementwiseCSLoss.
 
-    def forward(self, y_pred, y_true):
-        """
-        Computes the upscaled MAE loss.
+    Author:
+        Ayla Schröder
+    """
 
-        Args:
-            y_pred (torch.Tensor): Predicted values.
-            y_true (torch.Tensor): Ground-truth values.
-
-        Returns:
-            torch.Tensor: Scaled MAE loss.
-        """
-        if self.norm_fn is not None:
-            y_pred = self.norm_fn(y_pred)
-
-        # scale first, then compute MAE
-        y_pred = y_pred * self.scale_factor
-        y_true = y_true * self.scale_factor
-
-        loss = self.mae_loss(y_pred, y_true)
-
-        if self.reduction == "mean":
-            # can't apply masking
-            return loss
-        else:
-            # MAE w/ reduction = "none" returns just the absolute errors
-            # --> need to calc. mean to get single value per seq.
-            if not self.masking:
-                loss_per_seq = loss.mean(dim=-1)
-
-            # apply mask on the squared errors, before calc. the mean:
-            else:
-                # TODO need to add check that result is not empty
-                zero_mask = (y_pred != 0) | (y_true != 0)  # False where both zero
-                count_non_zero = zero_mask.sum(dim=1)
-                loss_per_seq = loss.sum(dim=1) / (
-                    count_non_zero + 1e-8  # to avoid division by zero in case prediction is totally off
-                )
-
-        return loss_per_seq
+    def elementwise_error(self, y_pred, y_true):
+        """absolute error per CS"""
+        return (y_pred - y_true).abs()
 
 
 class SoftCrossEntropyLoss(nn.Module):
     """
-    Cross Entropy Loss for soft labels with customizable reduction.
+    Cross Entropy Loss for soft labels with customizable reduction, w/ softmax (gets the logits).
+    = KL divergence KL(label || prediction) + entropy of the label: the same gradients as the KL divergence (which is
+    therefore not a separate loss here). Like all Bregman-type losses, the minimizer of its expected value is the mean
+    label.
+
     Args:
         reduction (str): Specifies the reduction to apply to the output:
             - "mean": Returns mean loss.
@@ -269,108 +225,6 @@ class SoftCrossEntropyLoss(nn.Module):
         return loss
 
 
-class AdjustedKLDivLoss(nn.Module):
-    """
-    Kullback-Leibler Divergence (KLDiv) Loss with customizable reduction.
-    Args:
-        reduction (str): Specifies the reduction to apply to the output:
-            - "mean": Returns mean loss.
-            - "sum": Returns summed loss.
-            - "none": Returns element-wise loss.
-
-    Author:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-
-        if self.reduction == "mean":
-            self.kldiv_loss = nn.KLDivLoss(reduction="batchmean")
-        else:
-            self.kldiv_loss = nn.KLDivLoss(reduction=self.reduction)
-
-    def forward(self, y_pred, y_true):
-        """Args:
-            y_pred (torch.Tensor): logits, shape (N, C)
-            y_true (torch.Tensor): target distributions, shape (N, C)
-
-        Returns:
-            torch.Tensor: loss, reduced as defined by `reduction`
-        """
-        # apply log_softmax to predictions before passing to KLDivLoss - required to have probability distribution
-        y_pred_log_softmax = F.log_softmax(y_pred, dim=1)
-        loss_kl = self.kldiv_loss(y_pred_log_softmax, y_true)
-
-        if self.reduction == "none":
-            # KL output is 2D in case no reduction - need to reduce charge dimension
-            loss_kl = loss_kl.mean(dim=-1)
-
-        return loss_kl
-
-
-class KLMSELoss(nn.Module):
-    """
-    A composite loss combining KL divergence and Mean Squared Error (MSE).
-
-    The final loss is computed as:
-        loss = scale_factor * (combi_factor * KL + (1 - combi_factor) * MSE)
-
-    Args:
-        reduction (str): loss reduction.
-        combi_factor (float, optional): Weight for KL divergence loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        scale_factor (float, optional): Scaling factor for the combined loss. Defaults to 1.
-
-    Authors:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction, combi_factor=0.2, scale_factor=1):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.combi_factor = combi_factor
-        self.scale_factor = scale_factor
-
-        self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
-        self.mse_loss = AdjustedMSELoss(
-            reduction=self.reduction,
-            normalization="softmax",
-            scale_factor=self.scale_factor,
-            masking=False,
-        )
-
-    def forward(self, y_pred, y_true):
-        """
-        Computes the weighted KL + MSE loss.
-
-        Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
-
-        Returns:
-            torch.Tensor: Scalar composite loss.
-        """
-        loss_m = self.mse_loss(y_pred, y_true)  # softmax applied inside AdjustedMSELoss
-        loss_kl = self.kldiv_loss(y_pred, y_true)
-
-        # print("kl:", loss_kl.shape, loss_kl.dim())
-        # print(loss_kl)
-        # print("mse:", loss_m.shape, loss_m.dim())
-        # print(loss_m)
-
-        # combine the 2 losses, need to normalize (due to different value ranges)
-        combi_loss = (
-            self.combi_factor * loss_kl / loss_kl.detach().mean()
-            + (1 - self.combi_factor) * loss_m / loss_m.detach().mean()
-        )
-
-        return combi_loss
-
-
 class CosineLoss(nn.Module):
     """
     Cosine similarity-based loss function. Converted to distance loss.
@@ -379,10 +233,15 @@ class CosineLoss(nn.Module):
     encourages predictions and targets to align.
 
     Args:
-        reduction (str, optional): Specifies reduction to apply:
+        reduction (str): Specifies reduction to apply:
             - "mean": Returns mean loss.
             - "sum": Returns summed loss.
-            - "none": Returns element-wise loss. Defaults to "mean".
+            - "none": Returns element-wise loss.
+        normalization (str or None, optional): normalization of the predictions before the loss, "softmax",
+            "entmax15" or None (no normalization: the predictions already are probability vectors, as inside
+            RootCosineDistance; see the module docstring). Applied on raw logits, the cosine isn't even invariant to
+            shifting all logits.
+            Defaults to None.
         dim (int, optional): Dimension along which to compute cosine similarity.
             Defaults to 1.
 
@@ -390,9 +249,10 @@ class CosineLoss(nn.Module):
         Ayla Schröder
     """
 
-    def __init__(self, reduction, dim=1):
+    def __init__(self, reduction, normalization=None, dim=1):
         """Args: see the class docstring."""
         super().__init__()
+        self.norm_fn = assign_normalization_fn(normalization)
         self.cos = nn.CosineSimilarity(dim=dim)
         self.reduction = reduction
 
@@ -401,12 +261,14 @@ class CosineLoss(nn.Module):
         Computes cosine similarity and converts to distance loss.
 
         Args:
-            pred (torch.Tensor): Predicted vectors.
+            pred (torch.Tensor): Predicted vectors (logits, if normalization is not None).
             target (torch.Tensor): Target vectors.
 
         Returns:
             torch.Tensor: Scalar or tensor loss depending on `reduction`.
         """
+        if self.norm_fn is not None:
+            pred = self.norm_fn(pred)
         cos_sim = self.cos(
             pred, target
         )  # [-1, 1], close to 1 = similar dir., 0 = orthogonal, close to -1 = inverse dir.
@@ -422,15 +284,21 @@ class CosineLoss(nn.Module):
 
 class RootCosineDistance(nn.Module):
     """
-    Cosine distance loss applied on root-transformed vectors. Aka Hellinger/Bhattacharyya distance loss.
+    Cosine distance loss applied on root-transformed vectors.
 
     Raises predictions and targets to the given exponent before computing cosine
     distance loss. Useful when working with skewed distributions.
 
+    With the default exponent 0.5 and both inputs being probability vectors (sum to 1), the
+    root-transformed vectors have unit L2 norm, so the loss equals 1 - BC(p, q), with the
+    Bhattacharyya coefficient BC = sum_i sqrt(p_i * q_i). This is the squared Hellinger distance
+    H^2 (convention H^2 = 1 - BC, range [0, 1]). For other exponents
+    it has no such interpretation.
+
     Args:
         reduction (str): 'mean', 'sum', or 'none'
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
+            None (no normalization, see the module docstring).
         exponent (float, optional): Power to which predictions and targets are
             raised before comparison. Defaults to 0.5.
 
@@ -471,57 +339,6 @@ class RootCosineDistance(nn.Module):
         return self.loss(y_pred, y_true)
 
 
-class KLRootCosineLoss(nn.Module):
-    """
-    A composite loss combining KL divergence and Root Cosine Distance.
-
-    The final loss is computed as:
-        loss = combi_factor * KL + (1 - combi_factor) * RootCosine
-
-    Args:
-        reduction (str): loss reduction.
-        combi_factor (float, optional): Weight for KL divergence loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Distance.
-            Defaults to 0.5.
-
-    Authors:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction, combi_factor=0.2, exponent=0.5):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.combi_factor = combi_factor
-
-        self.kldiv_loss = AdjustedKLDivLoss(reduction=self.reduction)
-        self.root_cosine_loss = RootCosineDistance(reduction=self.reduction, normalization="softmax", exponent=exponent)
-
-    def forward(self, y_pred, y_true):
-        """
-        Computes the weighted KL + Root Cosine Distance loss.
-
-        Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
-
-        Returns:
-            torch.Tensor: Scalar composite loss.
-        """
-        loss_kl = self.kldiv_loss(y_pred, y_true)
-        loss_rcos = self.root_cosine_loss(y_pred, y_true)
-
-        # print("kl:", loss_kl.shape, loss_kl.dim())
-        # print(loss_kl)
-        # print("rcos:", loss_rcos.shape, loss_rcos.dim())
-        # print(loss_rcos)
-
-        combi_loss = self.combi_factor * loss_kl + (1 - self.combi_factor) * loss_rcos
-
-        return combi_loss
-
-
 class WassersteinLoss(nn.Module):
     """
     Earth Mover's Distance (EMD) (1-Wasserstein) loss for discrete 1D distributions.
@@ -529,8 +346,8 @@ class WassersteinLoss(nn.Module):
 
     Args:
         reduction (str): 'mean', 'sum', or 'none'
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
+            None (no normalization, see the module docstring).
         eps (float): numerical stability constant
 
     Author:
@@ -585,8 +402,8 @@ class JSDivergenceLoss(nn.Module):
 
     Args:
         reduction (str): 'mean', 'sum', or 'none'
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
+        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax15" or
+            None (no normalization, see the module docstring).
         eps (float): numerical stability constant
 
     Author:
@@ -641,9 +458,15 @@ class JSDivergenceLoss(nn.Module):
             return loss
 
 
-class CRPSLoss(nn.Module):
+class RPSLoss(nn.Module):
     """
-    Continuous Ranked Probability Score (CRPS) for discrete ordered distributions.
+    Ranked Probability Score (RPS) for discrete, ordered distributions (here: the CSs), unnormalized:
+    sum_k (F_pred(k) - F_true(k))^2, F = cumulative distribution over the CSs.
+
+    The discrete counterpart of the continuous ranked probability score (CRPS); for integer outcomes w/ unit spacing
+    both are identical. With a one-hot label it is exactly the RPS; with a distributional label it is the squared
+    Cramer distance, which differs from the expected RPS (label = probability of observing each CS) only by a term
+    depending on the label alone.
 
     Author:
         Ayla Schröder
@@ -666,7 +489,7 @@ class CRPSLoss(nn.Module):
             y_true (Tensor): target distributions, shape (N, C)
 
         Returns:
-            CRPS loss
+            RPS loss
         """
 
         if self.norm_fn is not None:
@@ -676,7 +499,7 @@ class CRPSLoss(nn.Module):
         cdf_pred = torch.cumsum(y_pred, dim=1)
         cdf_true = torch.cumsum(y_true, dim=1)
 
-        # CRPS per sample
+        # RPS per sample
         loss = torch.sum((cdf_pred - cdf_true) ** 2, dim=1)
 
         if self.reduction == "mean":
@@ -687,143 +510,119 @@ class CRPSLoss(nn.Module):
             return loss
 
 
-class WassersteinRootCosineLoss(nn.Module):
+class WeightedSumLoss(nn.Module):
     """
-    A composite loss combining Wasserstein Loss (EMD) and Root Cosine Distance (Hellinger).
+    Weighted sum of several CSD losses (combined loss), all applied to the same logits w/ the same output normalization:
 
-    The final loss is computed as:
-        loss = combi_factor * Wasserstein + (1 - combi_factor) * RootCosine
+        loss = sum_i w_i * L_i / s_i,   w_i normalized to sum 1
+
+    The losses differ a lot in size (e.g. RPS ~0.02, soft cross entropy ~1), so every term is divided by its typical
+    size s_i (scale, e.g. its training loss at the best epoch of a single-loss model): then w_i is the actual share of
+    term i in the loss (w_i = w_j: equal contribution) & the sum is ~1 while every term is at its typical size.
+    Usually built from the config by loss_utils.initialize_loss_criterion() (loss_method "weighted_sum_loss").
+
     Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
-        combi_factor (float, optional): Weight for Wasserstein loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Distance.
-            Defaults to 0.5.
+        losses (list[nn.Module]): the loss terms, each w/ reduction "none" (1 value per sequence)
+        weights (list[float]): weight per term (> 0), normalized to sum 1
+        scales (list[float]): typical size per term (> 0)
+        reduction (str): "none" (1 value per sequence), "mean" or "sum" across the sequences
+        names (list[str], optional): name per term, for printing. Defaults to the class names.
+
     Author:
         Ayla Schröder
     """
 
-    def __init__(
-        self,
-        reduction,
-        normalization,
-        combi_factor=0.5,
-        exponent=0.5,
-    ):
+    def __init__(self, losses, weights, scales, reduction, names=None):
         """Args: see the class docstring."""
         super().__init__()
+        if not (len(losses) == len(weights) == len(scales)) or len(losses) < 2:
+            raise ValueError("WeightedSumLoss needs >= 2 terms w/ 1 weight & 1 scale each")
+        if any(w <= 0 for w in weights) or any(s <= 0 for s in scales):
+            raise ValueError(f"weights & scales must be > 0, got {weights} & {scales}")
+        if any(getattr(loss, "reduction", "none") != "none" for loss in losses):
+            raise ValueError("the terms of WeightedSumLoss need reduction 'none'")
+        _reduce(torch.zeros(1), reduction)  # validates the reduction
+        self.losses = nn.ModuleList(losses)
+        total = float(sum(weights))
+        self.weights = [float(w) / total for w in weights]
+        self.scales = [float(s) for s in scales]
+        self.names = list(names) if names is not None else [type(loss).__name__ for loss in losses]
         self.reduction = reduction
-        self.combi_factor = combi_factor
 
-        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
-        self.root_cosine_loss = RootCosineDistance(
-            reduction=self.reduction, normalization=normalization, exponent=exponent
-        )
+    def extra_repr(self):
+        """the terms w/ their normalized weights & scales"""
+        return ", ".join(f"{n}: w={w:.3g}, s={s:.3g}" for n, w, s in zip(self.names, self.weights, self.scales))
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted Wasserstein + Root Cosine Distance loss.
-
         Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
+            y_pred (torch.Tensor): logits, shape (N, C)
+            y_true (torch.Tensor): target distributions, shape (N, C)
+
         Returns:
-            torch.Tensor: Scalar composite loss.
+            torch.Tensor: loss, reduced as defined by `reduction`
         """
-        loss_wass = self.wasserstein_loss(y_pred, y_true)
-        loss_rcos = self.root_cosine_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_rcos
-
-        return combi_loss
+        loss = sum(w * loss_fn(y_pred, y_true) / s for loss_fn, w, s in zip(self.losses, self.weights, self.scales))
+        return _reduce(loss, self.reduction)
 
 
-class CRPS_RootCosineLoss(nn.Module):
+def _tsallis15_entropy(p: torch.Tensor) -> torch.Tensor:
+    """Tsallis entropy (alpha = 1.5) per row: (1 - sum_k p_k^1.5) / 0.75, as in entmax.losses.Entmax15LossFunction"""
+    return (1 - (p * torch.sqrt(p)).sum(dim=-1)) / 0.75
+
+
+class _Entmax15FenchelYoungFunction(torch.autograd.Function):
+    """loss & gradient of Entmax15FenchelYoungLoss, per row"""
+
+    @staticmethod
+    def forward(ctx, logits, target):
+        """logits (N, C), target probability vectors (N, C) -> loss (N,)"""
+        p = entmax15(logits, dim=-1)
+        loss = ((p - target) * logits).sum(dim=-1) + _tsallis15_entropy(p) - _tsallis15_entropy(target)
+        ctx.save_for_backward(p - target)
+        return loss
+
+    @staticmethod
+    def backward(ctx, grad_output):
+        """d loss / d logits = entmax15(logits) - target"""
+        (p_minus_target,) = ctx.saved_tensors
+        return grad_output.unsqueeze(-1) * p_minus_target, None
+
+
+class Entmax15FenchelYoungLoss(nn.Module):
     """
-    A composite loss combining CRPS and Root Cosine Distance.
+    Fenchel-Young loss of entmax15 (Blondel et al. 2020, Peters et al. 2019) for probability vectors as labels (soft
+    targets): the entmax15 counterpart of the soft cross entropy for softmax.
 
-    The final loss is computed as:
-        loss = combi_factor * CRPS + (1 - combi_factor) * RootCosine
+        loss(z, q) = <p - q, z> + H(p) - H(q),   p = entmax15(z),   H = Tsallis entropy (alpha = 1.5)
+        d loss / d z = p - q
+
+    Gets the logits z.
+    Non-negative, 0 if p = q. Unlike losses applied on the entmax15 probabilities (W1, RPS, MSE, ...),
+    it also gives a gradient to CSs the model predicts as 0 & to one-hot predictions (see model/output_normalization.py)
+    Like the soft cross entropy, the minimizer of its expected value is the mean label (Bregman-type loss). For one-hot
+    labels identical to entmax.entmax15_loss. Only usable w/ the output normalization entmax15.
+
     Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
-        combi_factor (float, optional): Weight for CRPS loss.
-            Must be in [0, 1]. Defaults to 0.5.
-        exponent (float, optional): Exponent for Root Cosine Distance.
-            Defaults to 0.5.
+        reduction (str): "none" (1 value per sequence), "mean" or "sum" across the sequences.
+
     Author:
         Ayla Schröder
     """
 
-    def __init__(self, reduction, normalization, combi_factor=0.5, exponent=0.5):
+    def __init__(self, reduction):
         """Args: see the class docstring."""
         super().__init__()
         self.reduction = reduction
-        self.combi_factor = combi_factor
-
-        self.crps_loss = CRPSLoss(reduction=self.reduction, normalization=normalization)
-        self.root_cosine_loss = RootCosineDistance(
-            reduction=self.reduction, normalization=normalization, exponent=exponent
-        )
+        _reduce(torch.zeros(1), reduction)  # validates the reduction
 
     def forward(self, y_pred, y_true):
         """
-        Computes the weighted CRPS + Root Cosine Distance loss.
-
         Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
+            y_pred (torch.Tensor): logits, shape (N, C)
+            y_true (torch.Tensor): target distributions, shape (N, C)
+
         Returns:
-            torch.Tensor: Scalar composite loss.
+            torch.Tensor: loss, reduced as defined by `reduction`
         """
-        loss_crps = self.crps_loss(y_pred, y_true)
-        loss_rcos = self.root_cosine_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_crps + (1 - self.combi_factor) * loss_rcos
-
-        return combi_loss
-
-
-class Wasserstein_JSDivergenceLoss(nn.Module):
-    """
-    A composite loss combining Wasserstein Loss (EMD) and Jensen-Shannon Divergence.
-
-    The final loss is computed as:
-        loss = combi_factor * Wasserstein + (1 - combi_factor) * JSDivergence
-    Args:
-        reduction (str): loss reduction.
-        normalization (str or None): normalization of the predictions before the loss, "softmax", "entmax" or
-            None (predictions are already probability vectors), see assign_normalization_fn().
-        combi_factor (float, optional): Weight for Wasserstein loss.
-            Must be in [0, 1]. Defaults to 0.5.
-    Author:
-        Ayla Schröder
-    """
-
-    def __init__(self, reduction, normalization, combi_factor=0.5):
-        """Args: see the class docstring."""
-        super().__init__()
-        self.reduction = reduction
-        self.combi_factor = combi_factor
-
-        self.wasserstein_loss = WassersteinLoss(reduction=self.reduction, normalization=normalization)
-        self.js_divergence_loss = JSDivergenceLoss(reduction=self.reduction, normalization=normalization)
-
-    def forward(self, y_pred, y_true):
-        """
-        Computes the weighted Wasserstein + JSDivergence loss.
-
-        Args:
-            y_pred (torch.Tensor): Predicted logits or probabilities.
-            y_true (torch.Tensor): Ground-truth labels or distributions.
-        Returns:
-            torch.Tensor: Scalar composite loss.
-        """
-        loss_wass = self.wasserstein_loss(y_pred, y_true)
-        loss_jsd = self.js_divergence_loss(y_pred, y_true)
-
-        combi_loss = self.combi_factor * loss_wass + (1 - self.combi_factor) * loss_jsd
-        return combi_loss
+        return _reduce(_Entmax15FenchelYoungFunction.apply(y_pred, y_true), self.reduction)

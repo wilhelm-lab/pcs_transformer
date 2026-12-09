@@ -17,13 +17,14 @@ import torch
 import torch.optim as optim
 from dlomix.data import load_processed_dataset
 from dlomix.data.charge_state import ChargeStateDataset
-from entmax import entmax15
 from torchinfo import summary
 from torchview import draw_graph
 
 from .evaluation_utils import (
     apply_eval_metrics_mean_across_seq,
     dominant_cs_mcc,
+    eval_metric_means,
+    within_peptide_agreement,
 )
 from .loss_utils import calc_loss, calc_mean_loss
 
@@ -49,7 +50,7 @@ def set_seed(seed: int) -> None:
     torch.use_deterministic_algorithms(True)
 
 
-def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
+def save_checkpoint(path: Path, model, optimizer, scheduler, epoch, resume_state: dict | None = None):
     """save training checkpoint
     Args:
         path (Path): path to save the checkpoint
@@ -57,10 +58,14 @@ def save_checkpoint(path: Path, model, optimizer, scheduler, epoch):
         optimizer: optimizer to save
         scheduler: scheduler to save
         epoch: current epoch number
+        resume_state (dict, optional): further training state needed to resume the training exactly (early stopper,
+            LR warmup, training step count & the eval metrics of the epochs so far, see restore_training_state()).
+            Defaults to None (not saved).
     """
     torch.save(
         {
             "epoch": epoch,
+            "resume_state": resume_state,
             "model_state": model.state_dict(),
             "optimizer_state": optimizer.state_dict(),
             "scheduler_state": scheduler.state_dict() if scheduler else None,
@@ -141,6 +146,36 @@ class EarlyStopper:
             return value < reference - min_delta * abs(reference)
         return value > reference + min_delta * abs(reference)
 
+    def state_dict(self) -> dict:
+        """state of the early stopper w/o the best model state (that is in checkpoint_best_model.pt)"""
+        return {
+            "best_value": self.best_value,
+            "value_at_last_improvement": self.value_at_last_improvement,
+            "epochs_wo_improvement": self.epochs_wo_improvement,
+        }
+
+    def load_state_dict(self, state: dict):
+        """restore the state of state_dict()"""
+        self.best_value = state["best_value"]
+        self.value_at_last_improvement = state["value_at_last_improvement"]
+        self.epochs_wo_improvement = state["epochs_wo_improvement"]
+
+    def update(self, validation_metric: float) -> tuple[bool, bool]:
+        """update the state w/ the validation metric of 1 epoch (see early_stop())
+
+        Returns:
+            tuple[bool, bool]: (new best value, training should be stopped)
+        """
+        is_best = self._better(validation_metric, self.best_value)
+        if is_best:
+            self.best_value = validation_metric
+        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
+            self.value_at_last_improvement = validation_metric
+            self.epochs_wo_improvement = 0
+            return is_best, False
+        self.epochs_wo_improvement += 1
+        return is_best, self.epochs_wo_improvement >= self.patience
+
     def early_stop(self, validation_metric, model, optimizer, scheduler, epoch, path: Path) -> bool:
         """Check if the validation metric has improved and update the model state accordingly
 
@@ -156,8 +191,8 @@ class EarlyStopper:
             bool: True if training should be stopped, False otherwise
         """
 
-        if self._better(validation_metric, self.best_value):
-            self.best_value = validation_metric
+        is_best, stop = self.update(validation_metric)
+        if is_best:
             # state_dict() only holds references to the live weights, a copy is needed to keep the current states w/o
             # them being updated
             self.best_model_state = copy.deepcopy(model.state_dict())
@@ -169,14 +204,94 @@ class EarlyStopper:
                 scheduler=scheduler,
                 epoch=epoch,
             )
+        return stop
 
-        if self._better(validation_metric, self.value_at_last_improvement, self.min_delta):
-            self.value_at_last_improvement = validation_metric
-            self.epochs_wo_improvement = 0
-            return False
 
-        self.epochs_wo_improvement += 1
-        return self.epochs_wo_improvement >= self.patience
+def restore_training_state(
+    output_dir: Path,
+    model,
+    optimizer,
+    scheduler,
+    warmup,
+    early_stopper: EarlyStopper,
+    steps_per_epoch: int,
+    monitored_metric: str,
+    history: list[dict] | None = None,
+    validate_fn=None,
+) -> tuple[int, list[dict], int]:
+    """Resume a training from output_dir/checkpoint.pt (rolling checkpoint of the last finished epoch): restores model,
+    optimizer, LR scheduler & RNG states, the LR warmup, the early stopper (incl. the best model state of
+    checkpoint_best_model.pt) & the eval metrics of the finished epochs.
+
+    Checkpoints w/ a resume_state (see save_checkpoint()) are restored exactly. Older checkpoints w/o it:
+    - early stopper & eval metrics: replayed from history (the per-epoch eval metrics, e.g. from W&B), if it covers
+      every finished epoch; otherwise approximated: best value = validate_fn() on the best model state, patience counter
+      = epochs since the best epoch, the next patience reset needs min_delta improvement over the best value (slightly
+      stricter than w/o crash, if the best epoch didn't reset the patience); eval metrics of the finished epochs: empty.
+    - LR warmup: steps done = finished epochs x steps_per_epoch; training step count: unknown, 0.
+
+    Args:
+        output_dir (Path): output dir of the training to resume
+        model, optimizer, scheduler: initialized, as at the start of the training
+        warmup (LinearWarmup | None): initialized LR warmup
+        early_stopper (EarlyStopper): initialized early stopper
+        steps_per_epoch (int): number of training batches per epoch
+        monitored_metric (str): key of the metric monitored by the early stopper
+        history (list[dict], optional): per-epoch eval metrics (key "epoch") of the training so far. Defaults to None.
+        validate_fn (callable, optional): returns the monitored metric of the current model state (fallback w/o
+            history). Defaults to None.
+
+    Returns:
+        tuple[int, list[dict], int]: epoch to start from, eval metrics of the finished epochs, training step count
+
+    Author: Ayla Schröder
+    """
+    output_dir = Path(output_dir)
+    epoch = load_checkpoint(output_dir / "checkpoint.pt", model, optimizer, scheduler)
+    resume_state = torch.load(output_dir / "checkpoint.pt", map_location="cpu", weights_only=False).get("resume_state")
+    best_path = output_dir / "checkpoint_best_model.pt"
+    best = torch.load(best_path, map_location="cpu", weights_only=False) if best_path.exists() else None
+    if best is not None:
+        early_stopper.best_model_state = best["model_state"]
+
+    if resume_state is not None:  # exact
+        early_stopper.load_state_dict(resume_state["early_stopper"])
+        if warmup is not None:
+            warmup.steps_done = resume_state["warmup_steps_done"]
+        print(f"resumed after epoch {epoch} (exact training state)")
+        return epoch + 1, list(resume_state["eval_metrics"]), resume_state["train_step_count"]
+
+    if warmup is not None:
+        warmup.steps_done = min((epoch + 1) * steps_per_epoch, warmup.warmup_steps)
+        if warmup.active:  # else the LR of the optimizer state (incl. LR scheduler reductions) is kept
+            warmup._set_lr()
+
+    by_epoch = {int(row["epoch"]): row for row in (history or []) if row.get("epoch") is not None}
+    if all(e in by_epoch and by_epoch[e].get(monitored_metric) is not None for e in range(epoch + 1)):
+        eval_metrics = [dict(by_epoch[e]) for e in range(epoch + 1)]
+        for row in eval_metrics:
+            early_stopper.update(row[monitored_metric])
+        print(f"resumed after epoch {epoch}: early stopper replayed from the eval metrics history")
+        return epoch + 1, eval_metrics, 0
+
+    if best is None or validate_fn is None:
+        raise ValueError("no complete eval metrics history & no best model checkpoint / validate_fn to resume from")
+    current_state = copy.deepcopy(model.state_dict())
+    model.load_state_dict(best["model_state"])
+    best_value = validate_fn()
+    model.load_state_dict(current_state)
+    early_stopper.load_state_dict(
+        {
+            "best_value": best_value,
+            "value_at_last_improvement": best_value,
+            "epochs_wo_improvement": epoch - best["epoch"],
+        }
+    )
+    print(
+        f"resumed after epoch {epoch} w/o eval metrics history: early stopper approximated (best epoch {best['epoch']},"
+        f" {monitored_metric} = {best_value:.6g}, {epoch - best['epoch']} epochs w/o improvement)"
+    )
+    return epoch + 1, [], 0
 
 
 def metadata_tensor_collector(
@@ -323,8 +438,8 @@ def initialize_lr_scheduler(optimizer, training_kwargs, mode: str = "min"):
 class LinearWarmup:
     """Linear increase of the learning rate per training batch, from start_factor * LR to the LR of the optimizer.
 
-    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state isn't part of the
-    checkpoints.
+    Runs before the LR scheduler takes over, which isn't stepped during the warmup. Its state (steps_done) is part of
+    the resume_state of the checkpoints (see save_checkpoint()).
 
     Author: Ayla Schröder
     """
@@ -534,6 +649,7 @@ def train_one_epoch(
     train_step_count_start=0,
     return_trimmed=False,
     warmup=None,
+    multi_cs_weight=1.0,
 ):
     """Train the model for one epoch
 
@@ -545,13 +661,16 @@ def train_one_epoch(
         criterion (torch.nn.Module): loss criterion to be used
         loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
             calculation (loss trimming)
-        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
+        multimodal_weighting (bool): gradual weighting by the number of CSs (multi_cs_weight * (number of CSs - 1)),
+            see loss_utils.multi_cs_sample_weights()
         scheduler: learning rate scheduler (stepped per batch, except ReduceLROnPlateau)
         training_kwargs (dict): training section of the config
         device (torch.device): device to be used
         train_step_count_start (int, optional): starting training step count. Defaults to 0.
         return_trimmed (bool, optional): whether to return the trimmed samples. Defaults to False.
         warmup (LinearWarmup, optional): LR warmup, the LR scheduler isn't stepped while it's active. Defaults to None.
+        multi_cs_weight (float, optional): loss weight of multi-CS (w/ multimodal_weighting: 2-CS) samples, see
+            loss_utils.multi_cs_sample_weights(). Defaults to 1.0 (no weighting).
     Returns:
         float: sum of training losses for the epoch
         int: updated training step count
@@ -590,6 +709,7 @@ def train_one_epoch(
             multimodal_weighting=multimodal_weighting,
             return_trimmed=return_trimmed,
             sample_sequences=train_seq,
+            multi_cs_weight=multi_cs_weight,
         )
         trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
 
@@ -608,6 +728,32 @@ def train_one_epoch(
     return train_loss_sum, train_step_count, _concat_trimmed(trimmed_batches)
 
 
+# loss-independent validation score of CSD models for the early stopper & ReduceLROnPlateau (lower = better): the RPS
+# averaged w/ equal weight over single- & multi-CS sequences (macro average), see csd_monitor_score()
+CSD_MONITOR_KEY = "val_rps_macro"
+CSD_MONITOR_METRICS = ("rps_single_cs", "rps_multi_cs")
+
+
+def csd_monitor_score(eval_metrics: dict) -> float:
+    """Loss-independent validation score of CSD models (CSD_MONITOR_KEY): 1/2 * (RPS_single-CS + RPS_multi-CS).
+
+    The same score for every loss, so all models are stopped & their LR reduced by the same yardstick; the macro
+    average keeps the single-CS sequences (~77 % of the data) from dominating. A CS category w/o sequences (NaN) is
+    left out.
+
+    Args:
+        eval_metrics (dict): means across the validation set, see evaluation_utils.eval_metric_means()
+
+    Returns:
+        float: the score (NaN if neither category has sequences)
+
+    Author: Ayla Schröder
+    """
+    values = [eval_metrics.get(m, float("nan")) for m in CSD_MONITOR_METRICS]
+    values = [v for v in values if v == v]  # w/o NaN
+    return sum(values) / len(values) if values else float("nan")
+
+
 def validate_one_epoch(
     model,
     val_loader,
@@ -615,12 +761,17 @@ def validate_one_epoch(
     criterion,
     loss_percentile_excl_from_mean,
     multimodal_weighting,
-    training_kwargs,
     device,
     num_charges: int,
+    csd_eval_metrics: bool = True,
     return_trimmed: bool = False,
-):
+    multi_cs_weight: float = 1.0,
+) -> tuple[dict, dict | None]:
     """Validate the model for one epoch (all model flavours; dominant CS models: see validate_one_epoch_dom_cs()).
+
+    The predictions of all batches are collected first & the loss & every metric are calculated once across the whole
+    validation set, so they don't depend on how the (unshuffled) validation data is split into batches - also the
+    trimming & the multimodal weights (normalized over the whole validation set).
 
     Args:
         model (torch.nn.Module): model to be validated
@@ -629,91 +780,104 @@ def validate_one_epoch(
         criterion (torch.nn.Module): loss criterion to be used
         loss_percentile_excl_from_mean (float | None): percentile of worst predictions to exclude from mean loss
             calculation (loss trimming)
-        multimodal_weighting (bool): whether to up-weight multimodal samples, see calc_mean_loss()
-        training_kwargs (dict): training section of the config (metric_list: the evaluation metrics)
+        multimodal_weighting (bool): gradual weighting by the number of CSs (multi_cs_weight * (number of CSs - 1)),
+            see loss_utils.multi_cs_sample_weights()
         device (torch.device): device to be used
         num_charges (int): number of charge states (classes) of the model
+        csd_eval_metrics (bool): whether to compute the fixed set of sequence-wise CSD evaluation metrics
+            (evaluation_utils.DEFAULT_SEQ_METRICS) on the probabilities of the model (model.to_probabilities(), the
+            output normalization of the model) & the loss-independent monitor score (csd_monitor_score()); only
+            meaningful for CSD (relative) models
         return_trimmed (bool): whether to return trimmed samples
+        multi_cs_weight (float): loss weight of multi-CS (w/ multimodal_weighting: 2-CS) samples, see
+            loss_utils.multi_cs_sample_weights(); only for the loss, not for the metrics & the monitor score
     Returns:
-        float: sum of validation losses for the epoch
-        dict: evaluation metrics, summed batch means
+        dict: across the whole validation set
+            val_loss: mean loss (w/ trimming & sample weighting, as in training)
+            val_loss_untrimmed: mean loss w/o trimming (= val_loss if there is no trimming)
+            dom_cs_mcc: MCC of the dominant CS (argmax of label vs. argmax of prediction), no trimming, no weighting
+            w/ csd_eval_metrics: val_{metric}_{single_cs|multi_cs} (means, see evaluation_utils.eval_metric_means())
+                & CSD_MONITOR_KEY (csd_monitor_score()), and val_within_peptide_* (evaluation_utils.
+                within_peptide_agreement(): differences between the observations of the same peptide, identified by
+                its encoded sequence)
         trimmed : dict | None
-            Trimmed samples of all batches of the epoch, tensors concatenated. Dict with keys:
-            prediction, label, loss, sequence, batch_nr (per sample); None if return_trimmed=False
-            or nothing was trimmed.
-        dom_cs_mcc : float
-            MCC of the dominant CS (argmax of label vs. argmax of prediction) across the whole
-            validation set (no trimming, no weighting).
-        val_loss_untrimmed_sum : float
-            sum of validation losses without trimming, same as the first return value if there is no trimming
+            Trimmed samples, dict with keys: prediction, label, loss, sequence, batch_nr (per sample; batch_nr 1: the
+            whole validation set); None if return_trimmed=False or nothing was trimmed.
 
     Author:
         Ayla Schröder
     """
     model.eval()
-    val_loss_sum = 0.0
-    val_loss_untrimmed_sum = 0.0
-    eval_metrics_per_batch = {}
-    trimmed_batches = []
-    pred_dom_cs, label_dom_cs = [], []
-
-    if training_kwargs["metric_list"] is not None:
-        for met in training_kwargs["metric_list"]:
-            eval_metrics_per_batch[met] = 0.0
+    predictions, labels, sequences = [], [], []
 
     with torch.no_grad():
-        for b_nr, val_batch in enumerate(val_loader, start=1):
+        for val_batch in val_loader:
             val_seq = val_batch[data_column_kwargs["sequence_column"]].to(device, dtype=torch.long)
-            val_label = val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32)
-
             scalar_meta, cat_meta = metadata_tensor_collector(val_batch, data_column_kwargs["model_features"], device)
-
-            val_prediction = model(
-                src=val_seq,
-                list_of_scalar_meta_tensors=scalar_meta,
-                list_of_categorical_meta_tensors=cat_meta,
+            predictions.append(
+                model(
+                    src=val_seq,
+                    list_of_scalar_meta_tensors=scalar_meta,
+                    list_of_categorical_meta_tensors=cat_meta,
+                )
             )
+            labels.append(val_batch[data_column_kwargs["label_column"]].to(device, dtype=torch.float32))
+            if return_trimmed or csd_eval_metrics:
+                sequences.append(val_seq.cpu())  # the peptide identity
 
-            val_loss, trimmed = calc_mean_loss(
-                prediction=val_prediction,
-                label=val_label,
+        prediction = torch.cat(predictions)
+        label = torch.cat(labels)
+
+        val_loss, trimmed = calc_mean_loss(
+            prediction=prediction,
+            label=label,
+            criterion=criterion,
+            loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
+            multimodal_weighting=multimodal_weighting,
+            return_trimmed=return_trimmed,
+            sample_sequences=torch.cat(sequences).to(device) if return_trimmed else None,
+            multi_cs_weight=multi_cs_weight,
+        )
+        if loss_percentile_excl_from_mean is None:
+            val_loss_untrimmed = val_loss
+        else:
+            val_loss_untrimmed, _ = calc_mean_loss(
+                prediction=prediction,
+                label=label,
                 criterion=criterion,
-                loss_percentile_excl_from_mean=loss_percentile_excl_from_mean,
                 multimodal_weighting=multimodal_weighting,
-                return_trimmed=return_trimmed,
-                sample_sequences=val_seq,
+                multi_cs_weight=multi_cs_weight,
             )
-            val_loss_sum += val_loss.item()
 
-            if loss_percentile_excl_from_mean is None:
-                val_loss_untrimmed_sum += val_loss.item()
-            else:
-                val_loss_untrimmed, _ = calc_mean_loss(
-                    prediction=val_prediction,
-                    label=val_label,
-                    criterion=criterion,
-                    multimodal_weighting=multimodal_weighting,
+        metrics = {
+            "val_loss": val_loss.item(),
+            "val_loss_untrimmed": val_loss_untrimmed.item(),
+            # 0-based dominant CS
+            "dom_cs_mcc": dominant_cs_mcc(
+                torch.argmax(prediction, dim=1).cpu(), torch.argmax(label, dim=1).cpu(), num_charges, one_based=False
+            ),
+        }
+
+        if csd_eval_metrics:
+            # evaluation metrics expect probability vectors: the output normalization of the model
+            eval_metrics = eval_metric_means(
+                apply_eval_metrics_mean_across_seq(
+                    predicted_label=model.to_probabilities(prediction), actual_label=label
                 )
-                val_loss_untrimmed_sum += val_loss_untrimmed.item()
+            )
+            metrics.update({f"val_{key}": value for key, value in eval_metrics.items()})
+            metrics[CSD_MONITOR_KEY] = csd_monitor_score(eval_metrics)
+            # differences between the observations (raw files) of the same peptide
+            metrics.update(
+                {
+                    f"val_{key}": value
+                    for key, value in within_peptide_agreement(
+                        model.to_probabilities(prediction), label, torch.cat(sequences)
+                    ).items()
+                }
+            )
 
-            trimmed_batches.append(_add_batch_nr(trimmed, b_nr))
-
-            # 0-based dominant CS for the MCC over the whole validation set
-            pred_dom_cs.append(torch.argmax(val_prediction, dim=1).cpu())
-            label_dom_cs.append(torch.argmax(val_label, dim=1).cpu())
-
-            if training_kwargs["metric_list"] is not None:
-                # evaluation metrics expect probability vectors, the model outputs logits
-                eval_metrics_per_batch = apply_eval_metrics_mean_across_seq(
-                    predicted_label=entmax15(val_prediction, dim=-1),
-                    actual_label=val_label,
-                    eval_metrics_mean_across_seq=eval_metrics_per_batch,
-                    device=device,
-                )
-
-    dom_cs_mcc = dominant_cs_mcc(torch.cat(pred_dom_cs), torch.cat(label_dom_cs), num_charges, one_based=False)
-
-    return val_loss_sum, eval_metrics_per_batch, _concat_trimmed(trimmed_batches), dom_cs_mcc, val_loss_untrimmed_sum
+    return metrics, _concat_trimmed([_add_batch_nr(trimmed, 1)])
 
 
 def validate_one_epoch_dom_cs(
