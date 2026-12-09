@@ -8,6 +8,7 @@ generalize across experimental heterogeneity.
 - [Overview](#overview)
 - [Installation](#installation)
 - [Usage](#usage)
+- [Tests](#tests)
 - [Repository structure](#repository-structure)
 - [Related repositories](#related-repositories)
 - [Author & lab](#author--lab)
@@ -23,7 +24,7 @@ the experimental setup. From the (modified) peptide sequence, the PCS Transforme
 
 | Model flavour | Prediction | Default loss | Label column (example configs) |
 | --- | --- | --- | --- |
-| `relative` | full charge state distribution (CSD) over charges 1–6 | CRPS w/ entmax normalization | `csd_vector` |
+| `relative` | full charge state distribution (CSD) over charges 1–6 | RPS (entmax15 output normalization) | `csd_vector` |
 | `dominant` | dominant (most abundant) charge state | cross entropy | `dominant_cs_vector` |
 | `observed` | set of observed charge states (experimental) | binary cross entropy | |
 
@@ -55,7 +56,7 @@ conda activate pcs_transformer
 # optional: PyTorch build matching your CUDA version, see https://pytorch.org/get-started/locally/
 pip install torch --index-url https://download.pytorch.org/whl/cu126
 
-pip install -e .            # add ".[dev]" for ruff & pre-commit
+pip install -e .            # add ".[dev]" for pytest, ruff & pre-commit
 ```
 
 To reproduce the exact environment used for the publication (Python 3.12, CUDA 12.6), install the pinned versions
@@ -90,6 +91,15 @@ examples are the SLURM scripts, which write the config & start the training:
 - `pcs_transformer/run_train_pcs_transformer_CSD.sh`: CSD model (`relative` flavour)
 - `pcs_transformer/run_train_pcs_transformer_domCS.sh`: dominant charge state model (`dominant` flavour)
 
+The model always returns logits. For CSD models, `model > output_normalization` (`entmax15` (default) or `softmax`)
+is the one normalization logits -> probabilities used by the loss, the validation metrics, inference & calibration
+(`model/output_normalization.py`). Dominant CS models: the MCC on the validation set, CSD models: the loss-independent score
+`val_rps_macro` = 1/2 · (RPS on single-CS + RPS on multi-CS peptides) controls early stopping & ReduceLROnPlateau.
+CSD models can up-weight peptides w/ a multi-CS label in the loss: `loss > multi_cs_weight` (weighted mean, 1 = none),
+for all multi-CS labels alike or, w/ `loss > multimodal_weighting: True`, gradually: `multi_cs_weight * (number of CSs -
+1)`. Combined losses: `loss_method: "weighted_sum_loss"` w/ a list of terms (loss, weight, typical size), see
+`utils/loss_utils.weighted_sum_loss_criterion()`.
+
 Each run writes to its output dir: the parsed config incl. runtime parameters (`config_updated.yaml`, e.g. the learned
 alphabet), checkpoints, the best model state & its metrics, and the known PID / RID mappings needed for calibration.
 Log in to W&B (`wandb login`) or run offline (`WANDB_MODE=offline`).
@@ -117,6 +127,16 @@ eval_per_seq, eval_per_group = evaluate_predictions_per_group(
 
 A full example is given in `pcs_transformer/inference_unseen_data.ipynb`.
 
+## Tests
+
+```bash
+pytest tests
+```
+
+Losses, output normalization & config resolution, evaluation metrics, validation. `tests/test_trained_models.py` checks
+that the trained models of the publication load & run; it is skipped where their folder isn't available (outside
+the cluster).
+
 ## Repository structure
 
 ```
@@ -124,10 +144,11 @@ pcs_transformer/
 ├── train_pcs_transformer.py         # training & validation (entry point)
 ├── run_train_pcs_transformer_*.sh   # SLURM scripts incl. example configs
 ├── inference_unseen_data.ipynb      # inference w/ PID / RID calibration
-├── model/                           # PrecursorChargeStateTransformerEncoder
+├── model/                           # PrecursorChargeStateTransformerEncoder & its output normalization (logits -> probabilities)
 ├── layers/                          # positional encoding
 ├── resources/                       # known PID / RID mappings of the training data (combi40)
 └── utils/                           # config, training, losses, evaluation, calibration, inference & model loading
+tests/                               # pytest tests
 ```
 
 ## Related repositories

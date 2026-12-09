@@ -8,6 +8,8 @@ from pathlib import Path
 import yaml
 from dlomix.constants import ALPHABET_NAIVE_MODS, ALPHABET_UNMOD, PTMS_ALPHABET
 
+from ..model.output_normalization import DEFAULT_CSD_OUTPUT_NORMALIZATION, canonical_output_normalization
+
 # config_updated.yaml (dumped via yaml.dump() after a training run) round-trips a few Python
 # objects - e.g. optimizer.betas as a tuple, general.script_path as a pathlib.Path - using
 # PyYAML's !!python/... tags, which yaml.safe_load() refuses to construct by default. Rather than
@@ -64,10 +66,10 @@ def load_n_parse_config(config_path: str) -> dict:
             "PID calibration and inference are not) - not usable yet."
         )
 
-    # trained configs (config_updated.yaml) may still log legacy_architecture: false; models trained w/ the legacy
-    # architecture (before the padding mask was introduced) are no longer supported
+    # legacy_architecture: true = model w/o padding mask, which can't be loaded; config_updated.yaml files may contain
+    # legacy_architecture: false
     if config["model"].pop("legacy_architecture", False):
-        raise ValueError(f"{config_path}: models w/ legacy_architecture are no longer supported, retrain the model")
+        raise ValueError(f"{config_path}: models w/ legacy_architecture can't be loaded, retrain the model")
 
     # adjust & update / typecast config parameters
     if config["shared_of_data_n_training"]["model_features"] == "None":
@@ -98,25 +100,79 @@ def load_n_parse_config(config_path: str) -> dict:
 
     config["optimizer"]["betas"] = tuple(config["optimizer"]["betas"])
 
-    if config["training"]["metric_list"] == "None":
-        config["training"]["metric_list"] = None
-
-    # older configs (e.g. before per-loss-method params were introduced) have no top-level
-    # "loss" section at all
+    # configs w/o a top-level "loss" section: nothing to parse
     if "loss" in config:
-        if (
-            "normalization" in config["loss"]["loss_params"]
-            and config["loss"]["loss_params"]["normalization"] == "None"
-        ):
-            config["loss"]["loss_params"]["normalization"] = None
-
         # no trimming: key missing, null or "None"
         trim_percentile = config["loss"].get("loss_percentile_excl_from_mean")
         config["loss"]["loss_percentile_excl_from_mean"] = (
             None if trim_percentile in (None, "None") else float(trim_percentile)
         )
+        resolve_multi_cs_weight(config)
+
+    resolve_output_normalization(config)
 
     return config
+
+
+def resolve_multi_cs_weight(config: dict) -> None:
+    """Parse & check loss > multi_cs_weight in place: the loss weight of sequences w/ a multi-CS label relative to
+    single-CS ones (CSD models); w/ loss > multimodal_weighting gradual by the number of CSs (see
+    loss_utils.multi_cs_sample_weights()). Missing, null or "None": 1.0 = no weighting (also w/ multimodal_weighting),
+    as in all configs before the key existed.
+
+    Raises:
+        ValueError: weight <= 0, or weight != 1 for a non-CSD (relative) model (the other flavours have 1-CS labels)
+
+    Author: Ayla Schröder
+    """
+    weight = config["loss"].get("multi_cs_weight")
+    weight = 1.0 if weight in (None, "None") else float(weight)
+    if weight <= 0:
+        raise ValueError(f"loss > multi_cs_weight must be > 0, got {weight}")
+    if weight != 1 and config["model"].get("model_flavour") != "relative":
+        raise ValueError("loss > multi_cs_weight is only applicable to CSD (relative) models")
+    config["loss"]["multi_cs_weight"] = weight
+
+
+def resolve_output_normalization(config: dict) -> None:
+    """Set model > output_normalization (in place), the ONE normalization logits -> probabilities used by loss,
+    validation, inference & calibration (see model/output_normalization.py) & remove loss > loss_params > normalization.
+
+    relative flavour: model > output_normalization if set; older configs only have loss_params > normalization
+    ("entmax" = entmax15) or a loss tied to 1 normalization (loss_utils.FIXED_NORMALIZATION_LOSSES), else entmax15
+    (the default). dominant flavour: softmax. observed flavour: None.
+
+    Args:
+        config (dict): config, modified in place
+
+    Raises:
+        ValueError: contradicting normalizations in the model & loss sections, or for the model flavour
+
+    Author: Ayla Schröder
+    """
+    from .loss_utils import FIXED_NORMALIZATION_LOSSES  # loss_utils imports the losses, keep config_utils light
+
+    flavour = config["model"].get("model_flavour")
+    loss_section = config.get("loss") or {}
+    loss_params = loss_section.get("loss_params") or {}
+    from_model = canonical_output_normalization(config["model"].get("output_normalization"))
+    from_loss = canonical_output_normalization(loss_params.pop("normalization", None))
+    from_loss_method = FIXED_NORMALIZATION_LOSSES.get(loss_section.get("loss_method"))
+
+    if flavour == "relative":
+        candidates = {n for n in (from_model, from_loss, from_loss_method) if n is not None}
+        if len(candidates) > 1:
+            raise ValueError(
+                f"contradicting output normalizations: model {from_model!r}, loss_params {from_loss!r}, "
+                f"loss_method {loss_section.get('loss_method')!r} ({from_loss_method!r})"
+            )
+        config["model"]["output_normalization"] = candidates.pop() if candidates else DEFAULT_CSD_OUTPUT_NORMALIZATION
+    elif flavour == "dominant":
+        if from_model not in (None, "softmax"):
+            raise ValueError(f"dominant CS models use softmax (cross entropy), not {from_model!r}")
+        config["model"]["output_normalization"] = "softmax"
+    else:
+        config["model"]["output_normalization"] = None
 
 
 def model_kwargs_from_config(config: dict) -> dict:

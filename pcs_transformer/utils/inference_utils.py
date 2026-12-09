@@ -24,7 +24,6 @@ import numpy as np
 import pandas as pd
 import torch
 from dlomix.data.charge_state import ChargeStateDataset
-from entmax import entmax15
 
 from .._worker_init import silent_import_utils
 from .calibration_utils import (
@@ -42,6 +41,30 @@ from .model_utils import compute_mean_categorical_embedding
 from .training_utils import metadata_tensor_collector
 
 PREDICTIONS_FILENAME = "predictions_post_pid_calibration.parquet"
+
+
+def dataset_num_proc(num_proc: int | None = None) -> int:
+    """Worker processes for encoding an inference / calibration dataset (dlomix `num_proc`).
+
+    dlomix's default (-1) uses all CPUs of the machine (multiprocessing.cpu_count()), ignoring SLURM / cgroup CPU
+    allocations, & forks that many copies of the calling process.
+
+    Args:
+        num_proc (int, optional): explicit number of processes. Defaults to None: the CPUs this process may run on
+            (os.sched_getaffinity(), e.g. the CPUs of a SLURM job).
+
+    Returns:
+        int: number of processes, >= 1.
+
+    Author: Ayla Schröder
+    """
+    if num_proc is not None:
+        if num_proc < 1:
+            raise ValueError(f"num_proc must be >= 1 or None, got {num_proc}")
+        return num_proc
+    if hasattr(os, "sched_getaffinity"):
+        return max(1, len(os.sched_getaffinity(0)))
+    return max(1, os.cpu_count() or 1)
 
 
 @contextmanager
@@ -128,9 +151,9 @@ def model_inference(
     output & a warning reports how many. Without any predictable sequences, the output columns are empty.
 
     Returns:
-        dict: per sequence: "predicted_vector_logits", "predicted_vector_softmax",
-            "predicted_vector_entmax15", the label (key: label_column), all dataset_columns_to_keep
-            and "predicted_dom_cs" (1-based).
+        dict: per sequence: "predicted_vector_logits", "predicted_vector_probabilities" (the logits normalized w/
+            the output normalization of the model, see PrecursorChargeStateTransformerEncoder.to_probabilities()),
+            the label (key: label_column), all dataset_columns_to_keep and "predicted_dom_cs" (1-based).
 
     Author: Ayla Schröder
     """
@@ -138,8 +161,6 @@ def model_inference(
     pcs_transformer_encoder.eval()  # set the model to evaluation mode
 
     logits_predictions_vector = []
-    softmax_predictions_vector = []
-    entmax_predictions_vector = []
     label_vectors = []
 
     not_truncated = _not_truncated_mask(hugg_dataset, seq_column)
@@ -206,11 +227,9 @@ def model_inference(
                 )
 
             logits_predictions_vector.append(charge_prediction)
-            softmax_predictions_vector.append(torch.nn.functional.softmax(charge_prediction, dim=-1))
-            entmax_predictions_vector.append(entmax15(charge_prediction, dim=-1))
 
     if len(logits_predictions_vector) == 0:
-        empty_columns = ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"]
+        empty_columns = ["predicted_vector_logits", "predicted_vector_probabilities"]
         return {col: [] for col in [*empty_columns, "predicted_dom_cs", label_column, *dataset_columns_to_keep]}
 
     logits_all = torch.cat(logits_predictions_vector)
@@ -218,8 +237,8 @@ def model_inference(
     joined_predictions_per_seq = {
         # inference predictions
         "predicted_vector_logits": _as_per_seq_column(logits_all),
-        "predicted_vector_softmax": _as_per_seq_column(torch.cat(softmax_predictions_vector)),
-        "predicted_vector_entmax15": _as_per_seq_column(torch.cat(entmax_predictions_vector)),
+        # the output normalization of the model (the same as in the loss & validation)
+        "predicted_vector_probabilities": _as_per_seq_column(pcs_transformer_encoder.to_probabilities(logits_all)),
         # +1 is needed, cause cs starts at 1, index is 0-based
         "predicted_dom_cs": torch.argmax(logits_all, dim=1).cpu().numpy() + 1,
         # true labels
@@ -237,7 +256,11 @@ def model_inference(
 
 
 def load_inference_dataset(
-    config: dict, data_source: str | Path, columns_to_keep: Iterable[str], batch_size: int = 4096
+    config: dict,
+    data_source: str | Path,
+    columns_to_keep: Iterable[str],
+    batch_size: int = 4096,
+    num_proc: int | None = None,
 ) -> ChargeStateDataset:
     """Encode a parquet file (w/ the sequence, label & metadata columns of the config) for inference, e.g. val data.
 
@@ -246,6 +269,8 @@ def load_inference_dataset(
         data_source (str | Path): parquet file.
         columns_to_keep (Iterable[str]): columns of the file to add to the predictions (see predict_dataset()).
         batch_size (int, optional): inference batch size. Defaults to 4096.
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()).
 
     Returns:
         ChargeStateDataset: the encoded data in the test split
@@ -256,6 +281,7 @@ def load_inference_dataset(
         test_data_source=str(data_source),
         dataset_columns_to_keep=list(columns_to_keep),
         **{**dataset_kwargs_from_config(config), "batch_size": batch_size},
+        num_proc=dataset_num_proc(num_proc),
     )
 
 
@@ -303,12 +329,13 @@ def predict_parquet(
     columns_to_keep: Iterable[str],
     batch_size: int = 4096,
     meta_embeddings: dict | None = None,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Predict all sequences of a parquet file: load_inference_dataset() + predict_dataset().
 
     Author: Ayla Schröder
     """
-    dataset = load_inference_dataset(config, data_source, columns_to_keep, batch_size)
+    dataset = load_inference_dataset(config, data_source, columns_to_keep, batch_size, num_proc=num_proc)
     return predict_dataset(model, config, dataset, columns_to_keep, meta_embeddings)
 
 
@@ -322,6 +349,7 @@ def _infer_group(
     inference_batch_size: int,
     best_rid: int | None = None,
     calibration_index: pd.Index | None = None,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """Run inference on one (PXD_id, raw_file_int_categ) group with its calibrated PID (& RID).
 
@@ -338,6 +366,8 @@ def _infer_group(
             None.
         calibration_index (pd.Index, optional): index (in group_df) of the calibration peptides, marked in the
             column calibration_peptide. Defaults to None (column not added).
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()).
 
     Returns:
         pd.DataFrame: final per-sequence table of the group, see run_inference().
@@ -379,6 +409,7 @@ def _infer_group(
         alphabet=dataset_kwargs["alphabet"],
         model_features=dataset_kwargs["model_features"],
         dataset_columns_to_keep=list(dataset_columns_to_keep),  # copy
+        num_proc=dataset_num_proc(num_proc),
     )
 
     device = next(model.parameters()).device
@@ -406,15 +437,13 @@ def _infer_group(
         predictions = predictions.rename(
             columns={
                 label_column: "csd_vector",
-                "predicted_vector_entmax15": "csd_prediction",
+                "predicted_vector_probabilities": "csd_prediction",
             }
         )
-        predictions = predictions.drop(["predicted_vector_logits", "predicted_vector_softmax"], axis=1)
+        predictions = predictions.drop(["predicted_vector_logits"], axis=1)
     elif config["model"]["model_flavour"] == "dominant":
         # dominant CS case: drop the unneeded columns
-        predictions = predictions.drop(
-            ["predicted_vector_logits", "predicted_vector_softmax", "predicted_vector_entmax15"], axis=1
-        )
+        predictions = predictions.drop(["predicted_vector_logits", "predicted_vector_probabilities"], axis=1)
     else:
         raise NotImplementedError("so far only dominant CS and CSD (relative) flavours are supported")
 
@@ -436,9 +465,10 @@ def _process_groups(
     keep_intermediates: bool = False,
     known_rid_map: pd.DataFrame | None = None,
     calibrate_rid: bool = False,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
+    num_proc: int | None = None,
 ) -> list[tuple[int, pd.DataFrame]]:
     """PID (& RID) calibration & inference for a list of groups, one after the other, on the device of `model`.
 
@@ -454,7 +484,7 @@ def _process_groups(
             calibrate_rid.
         pids_known_to_model_map, criterion, random_state, calibration_batch_size, inference_batch_size,
         keep_intermediates, calibrate_rid, n_calibration_peptides, calibration_peptide_selection,
-        selection_metric: see run_inference().
+        selection_metric, num_proc: see run_inference().
 
     Returns:
         list[tuple[int, pd.DataFrame]]: (position of the group, per-sequence table of the group, see _infer_group())
@@ -472,6 +502,7 @@ def _process_groups(
         n_calibration_peptides=n_calibration_peptides,
         calibration_peptide_selection=calibration_peptide_selection,
         selection_metric=selection_metric,
+        num_proc=num_proc,
     )
     results = []
     for group_pos, group_name, group_df in jobs:
@@ -523,6 +554,7 @@ def _process_groups(
                     inference_batch_size=inference_batch_size,
                     best_rid=best_rid,
                     calibration_index=calibration_df.index,
+                    num_proc=num_proc,
                 ),
             )
         )
@@ -571,9 +603,10 @@ def run_inference(
     min_groups_per_worker: int = 4,
     project_mean_rid: bool = False,
     calibrate_rid: bool = False,
-    n_calibration_peptides: int = 1000,
+    n_calibration_peptides: int = 500,
     calibration_peptide_selection: str = "random",
-    selection_metric: str = "mean_loss",
+    selection_metric: str | None = None,
+    num_proc: int | None = None,
 ) -> pd.DataFrame:
     """PID (& RID) calibration & inference for datasets whose true PXD_id (project ID) is unknown to the model.
 
@@ -628,17 +661,21 @@ def run_inference(
         calibrate_rid (bool, optional): model w/ RID: after the PID calibration, calibrate the RID among the
             known raw files of the calibrated project (see load_known_rid_map()). Defaults to False.
         n_calibration_peptides (int, optional): number of calibration peptides per group, see
-            select_calibration_peptides(). Defaults to 1000.
+            select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): "random" (random_state) or "top_andromeda", see
             select_calibration_peptides(). Defaults to "random".
-        selection_metric (str, optional): "mean_loss" or "mcc" on the calibration peptides, see
-            select_best_candidate(). Defaults to "mean_loss".
+        selection_metric (str, optional): "mean_loss", "rps_macro" or "mcc" on the calibration peptides, see
+            select_best_candidate(). Defaults to None: calibration_utils.default_selection_metric() - "rps_macro" (the
+            early stopping score) for CSD (relative) models, "mean_loss" otherwise.
+        num_proc (int, optional): worker processes for encoding the dataset (dlomix `num_proc`). Defaults to
+            None: the CPUs this process may run on (see dataset_num_proc()), per worker.
 
     Returns:
         pd.DataFrame: 1 row per sequence, across all groups. Columns (both model flavours):
             PXD_id, raw_file_int_categ, modified_sequence, dominant_cs, calibration_peptide, inference_pid,
             predicted_dom_cs (1-based); w/ calibrate_rid also inference_rid. Additionally for CSD (flavour
-            "relative"): csd_vector (label) and csd_prediction (entmax15-normalized prediction, probability space).
+            "relative"): csd_vector (label) and csd_prediction (prediction in probability space, w/ the output
+            normalization of the model: config model > output_normalization).
             PXD_id & raw_file_int_categ are the original identifiers of the input data;
             inference_pid (inference_rid) is the calibrated PXD_id_int_categ (raw_file_int_categ);
             calibration_peptide marks the peptides used for the calibration (evaluate on the others for an
@@ -727,6 +764,7 @@ def run_inference(
             n_calibration_peptides=n_calibration_peptides,
             calibration_peptide_selection=calibration_peptide_selection,
             selection_metric=selection_metric,
+            num_proc=num_proc,
         )
 
         n_workers = 1

@@ -13,6 +13,23 @@ import torch
 from ..model.pcs_transformer_encoder import PrecursorChargeStateTransformerEncoder
 from .config_utils import load_n_parse_config, model_kwargs_from_config
 
+# state dict key prefixes of models trained w/ an earlier name of a layer -> its current name (same layer)
+_RENAMED_STATE_DICT_PREFIXES = {
+    # scalar metadata layers (plain nn.Linear)
+    "metadata_scalar_sinusoidal_encoding_layers.": "metadata_scalar_encoding_layers.",
+}
+
+
+def _rename_legacy_keys(state_dict: dict) -> dict:
+    """state dict w/ the keys of renamed layers (_RENAMED_STATE_DICT_PREFIXES) mapped to their current names"""
+    renamed = {}
+    for key, value in state_dict.items():
+        for old, new in _RENAMED_STATE_DICT_PREFIXES.items():
+            if key.startswith(old):
+                key = new + key[len(old) :]
+        renamed[key] = value
+    return renamed
+
 
 def load_model(
     model_dir: Path,
@@ -52,7 +69,8 @@ def load_model(
     model = PrecursorChargeStateTransformerEncoder(**model_kwargs_from_config(config))
 
     checkpoint = torch.load(model_dir / checkpoint_filename, map_location=device, weights_only=False)
-    model.load_state_dict(checkpoint.get("model_state", checkpoint))
+    # strict loading; only the keys of renamed (otherwise unchanged) layers are mapped to their current names
+    model.load_state_dict(_rename_legacy_keys(checkpoint.get("model_state", checkpoint)))
     model.to(device)
     model.eval()
 
