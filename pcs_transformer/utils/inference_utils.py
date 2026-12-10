@@ -523,6 +523,7 @@ def _process_groups(
             mean_rid_embedding=mean_rid_embedding,
             **calibration_kwargs,
         )
+        calibration_index = calibration_df.index  # PID (& RID) calibration peptides, marked in the output
         group_mean_rid_embedding = (
             mean_rid_embedding[best_pid] if isinstance(mean_rid_embedding, dict) else mean_rid_embedding
         )
@@ -541,24 +542,19 @@ def _process_groups(
                     **calibration_kwargs,
                 )
 
-            # the RID is always calibrated per raw file (a raw file needs its own RID), on the raw file's rows among
-            # the calibration peptides of the group (w/ groups per raw file: all of them); a raw file w/o calibration
-            # peptides gets the RID calibrated on all calibration peptides of the group
+            # the RID is always calibrated per raw file (a raw file needs its own RID), on n_calibration_peptides
+            # calibration peptides of the raw file (w/ groups per raw file: the ones of the PID calibration)
             raw_files = list(group_df.groupby(RID_FEATURE, sort=True))
-            subgroups, group_rid = [], None
+            subgroups = []
             for raw_file, sub_df in raw_files:
                 sub_name = group_name if len(raw_files) == 1 else f"{group_name} raw file {raw_file}"
-                sub_calibration = calibration_df.loc[calibration_df.index.isin(sub_df.index)]
-                if len(sub_calibration) > 0:
-                    sub_tmp_dir = group_tmp_dir / f"rid_calibration_{raw_file}"
-                    sub_tmp_dir.mkdir(parents=True, exist_ok=True)
-                    best_rid = calibrate_rid_on(sub_calibration, sub_tmp_dir)
-                else:
-                    if group_rid is None:
-                        group_rid = calibrate_rid_on(calibration_df, group_tmp_dir)
-                    best_rid = group_rid
-                    print(f"{sub_name}: no calibration peptides, RID calibrated on all of the group")
-                subgroups.append((sub_name, sub_df, best_rid))
+                sub_calibration = select_calibration_peptides(
+                    sub_df, n_calibration_peptides, calibration_peptide_selection, random_state
+                )
+                sub_tmp_dir = group_tmp_dir / f"rid_calibration_{raw_file}"
+                sub_tmp_dir.mkdir(parents=True, exist_ok=True)
+                subgroups.append((sub_name, sub_df, calibrate_rid_on(sub_calibration, sub_tmp_dir)))
+                calibration_index = calibration_index.union(sub_calibration.index)
             for sub_name, _, best_rid in subgroups:
                 print(
                     f"{sub_name}: RUNNING INFERENCE WITH PID: {best_pid} ({best_pxd_id}), RID: {best_rid} "
@@ -579,7 +575,7 @@ def _process_groups(
                     mean_rid_embedding=group_mean_rid_embedding,
                     inference_batch_size=inference_batch_size,
                     best_rid=best_rid,
-                    calibration_index=calibration_df.index,
+                    calibration_index=calibration_index,
                     num_proc=num_proc,
                 )
             )
@@ -693,11 +689,12 @@ def run_inference(
             Defaults to False.
         calibrate_rid (bool, optional): model w/ RID: after the PID calibration, calibrate the RID among the
             known raw files of the calibrated project (see load_known_rid_map()). Always per raw file
-            (raw_file_int_categ), also if a group (group_cols, e.g. PXD_id) spans several raw files: on the raw
-            file's rows among the calibration peptides of the group (a raw file w/o calibration peptides: on all of
-            them). Defaults to False.
-        n_calibration_peptides (int, optional): number of calibration peptides per group, see
-            select_calibration_peptides(). Defaults to 500.
+            (raw_file_int_categ), also if a group (group_cols, e.g. PXD_id) spans several raw files: on
+            n_calibration_peptides calibration peptides of the raw file (selected as for the PID calibration; w/
+            groups per raw file the same ones). calibration_peptide marks the PID & the RID calibration peptides.
+            Defaults to False.
+        n_calibration_peptides (int, optional): number of calibration peptides per group (PID calibration) & per
+            raw file (RID calibration), see select_calibration_peptides(). Defaults to 500.
         calibration_peptide_selection (str, optional): "random" (random_state) or "top_andromeda", see
             select_calibration_peptides(). Defaults to "random".
         selection_metric (str, optional): "mean_loss", "rps_macro" or "mcc" on the calibration peptides, see
