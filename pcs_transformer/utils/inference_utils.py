@@ -340,6 +340,9 @@ def predict_parquet(
     return predict_dataset(model, config, dataset, columns_to_keep, meta_embeddings)
 
 
+ORIG_RID_COLUMN = "_orig_raw_file_int_categ"  # the original raw file of a row, carried through the inference dataset
+
+
 def _infer_group(
     model: torch.nn.Module,
     config: dict,
@@ -378,13 +381,13 @@ def _infer_group(
     dataset_kwargs = dataset_kwargs_from_config(config)
     label_column = dataset_kwargs["label_column"]
 
-    # the original identifiers of the group, the inference table below carries placeholders instead
+    # the original identifiers, the model inputs below carry the calibrated ones (or placeholders) instead; the raw
+    # file per row (a group, e.g. 1 project, can span several raw files)
     orig_pxd_id = group_df["PXD_id"].iloc[0]
-    orig_rid = group_df["raw_file_int_categ"].iloc[0]
-
-    dataset_columns_to_keep = ["modified_sequence", "dominant_cs"]
+    dataset_columns_to_keep = ["modified_sequence", "dominant_cs", ORIG_RID_COLUMN]
 
     df = group_df.copy()
+    df[ORIG_RID_COLUMN] = df["raw_file_int_categ"]
     df["PXD_id_int_categ"] = best_pid
     meta_embeddings = None
     if best_rid is not None:
@@ -428,7 +431,7 @@ def _infer_group(
         )
     )
     predictions["PXD_id"] = orig_pxd_id
-    predictions["raw_file_int_categ"] = orig_rid
+    predictions["raw_file_int_categ"] = predictions.pop(ORIG_RID_COLUMN)
     predictions["inference_pid"] = int(best_pid)
     if best_rid is not None:
         predictions["inference_rid"] = int(best_rid)
