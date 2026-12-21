@@ -177,6 +177,8 @@ Many thanks to the contributors:
 
 - **Annette Seitz**
 - **Noah Nußbaumer**
+- **Nicholas Lee**
+- **Adrian Hoelzlwimmer**
 
 ## License
 
