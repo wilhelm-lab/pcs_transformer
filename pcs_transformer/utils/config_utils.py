@@ -43,6 +43,10 @@ def load_n_parse_config(config_path: str) -> dict:
 
     Unfortunately Paths are transformed back to str when passing config through wandb :/
 
+    A relative `general > output_dir` is resolved relative to the dir of the config file, e.g. `output_dir: .` in the
+    config_updated.yaml of a model downloaded from the Hugging Face Hub: the model's files (known_pids.csv, ...) are
+    found next to the config, independent of the working dir.
+
     Args:
         config_path (Path): path to the yaml config file.
     Returns:
@@ -57,6 +61,11 @@ def load_n_parse_config(config_path: str) -> dict:
             config = yaml.safe_load(stream)
         except yaml.YAMLError as exc:
             print(exc)
+
+    # relative output dir: relative to the config file (absolute ones, as written by the training scripts, unchanged)
+    output_dir = (config.get("general") or {}).get("output_dir")
+    if output_dir and not Path(output_dir).is_absolute():
+        config["general"]["output_dir"] = str((Path(config_path).parent / output_dir).resolve())
 
     print(f"MODEL FLAVOUR: {config['model'].get('model_flavour')}")
 
